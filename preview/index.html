@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Upgrade Finder | Auction House preview</title>
+<link rel="stylesheet" href="style.css">
+<script src="market.js" defer></script>
+</head>
+<body class="has-art">
+<main class="stage">
+  <div class="window">
+    <header class="house">
+      <span class="crest" aria-hidden="true">⚖</span>
+      <h1 id="house-title">Upgrade Finder</h1>
+      <span class="preview">INTERACTIVE PREVIEW</span>
+    </header>
+    <section id="finder" class="panel" aria-labelledby="house-title">
+      <div class="controls">
+        <div class="control"><span>Profile</span><button type="button" id="profile" disabled title="Leveling profile for the sample character">Mage · Lv. 31</button></div>
+        <div class="control"><span>Sort by</span><button type="button" id="sort">Gain</button></div>
+        <div class="control budget-control" role="group" aria-labelledby="budget-label">
+          <span id="budget-label">Shopping budget</span>
+          <label><span class="coin" aria-hidden="true"></span><input id="budget-gold" aria-label="Shopping budget in gold" type="number" min="0" max="9999999" step="1" inputmode="numeric" placeholder="0"></label>
+          <label><span class="coin silver" aria-hidden="true"></span><input id="budget-silver" aria-label="Shopping budget in silver" type="number" min="0" max="99" step="1" inputmode="numeric" placeholder="0"></label>
+        </div>
+        <button type="button" id="scan" class="primary">Scan market</button>
+      </div>
+      <div id="status" class="status">
+        <span id="stage" role="status"></span><span id="detail"></span>
+        <progress id="progress" aria-label="Current stage" hidden></progress>
+      </div>
+      <p id="plan-summary" class="plan-summary" role="status" hidden></p>
+      <div class="results" id="results" role="region" aria-label="Upgrade results" tabindex="0">
+        <table><thead><tr><th scope="col">Item</th><th scope="col">Replaces</th><th scope="col">Gain (EP)</th><th scope="col">Upgrade</th><th scope="col">Buyout</th></tr></thead><tbody id="rows"></tbody></table>
+      </div>
+      <footer class="results-footer"><span id="count" role="status"></span></footer>
+    </section>
+    <section id="native" class="panel native" hidden aria-labelledby="native-title">
+      <div class="heading"><h2 id="native-title">Buy</h2></div>
+      <div class="native-body" id="native-body"></div>
+    </section>
+    <nav class="tabs" aria-label="Auction House">
+      <button type="button" data-view="Buy">Buy</button>
+      <button type="button" data-view="Sell">Sell</button>
+      <button type="button" data-view="Auctions">Auctions</button>
+      <button type="button" data-view="Upgrade Finder" aria-current="page">✦ &nbsp;Upgrade Finder</button>
+    </nav>
+  </div>
+</main>
+<div id="tooltip" role="tooltip" class="tooltips" hidden></div>
+</body>
+</html>

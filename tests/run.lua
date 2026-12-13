@@ -1,0 +1,1072 @@
+-- Run from the repository root with Lua 5.1.
+local UF = {}
+local function loadModule(file)
+    assert(loadfile("UpgradeFinder/" .. file .. ".lua"))("UpgradeFinder",UF)
+end
+loadModule("Profiles")
+loadModule("Leveling")
+loadModule("Ranking")
+loadModule("Planner")
+local n = 0
+local function check(name, yes)
+    assert(yes, name)
+    n=n+1
+    print("PASS " .. name)
+end
+local worn = {[11]={points=9},[12]={points=3}}
+local gain,slot,percent = UF.compare("INVTYPE_FINGER",10,worn)
+check("compares both rings",gain==7 and slot==12 and math.abs(percent-700/3)<1e-6)
+local _,_,emptyPercent = UF.compare("INVTYPE_HEAD",10,{})
+check("zero baseline leaves percentage undefined",emptyPercent==nil)
+local handGain,hand = UF.compare("INVTYPE_WEAPON",{[16]=8,[17]=11},{[16]={points=7},[17]={points=5}},true)
+check("weapon comparison uses the target hand score",handGain==6 and hand==17)
+worn[11].group="unique"
+gain,slot=UF.compare("INVTYPE_FINGER",10,worn,false,"unique",1)
+check("unique ring must replace its own group",gain==1 and slot==11)
+worn = {[16]={points=8},[17]={points=7}}
+check("two-handed swap pays for both hands",not UF.compare("INVTYPE_2HWEAPON",14,worn))
+check("untrained offhand blocked",not UF.compare("INVTYPE_WEAPONOFFHAND",15,worn,false))
+worn[16].loc = "INVTYPE_2HWEAPON"
+check("offhand blocked with two-handed main",not UF.compare("INVTYPE_SHIELD",10,worn))
+local cheap,big={gain=3,price=100,link="a"},{gain=10,price=1000,link="b"}
+check("value and absolute gain rankings",UF.shortlist({cheap,big},true)[1]==cheap and
+    UF.shortlist({cheap,big},false)[1]==big)
+
+local now, queue, requests, auctions, requestError = 0,{},0,{},false
+local ready = true
+function GetTime() return now end
+function time() return 20000+now end
+date = os.date
+function debugprofilestop() return 1000*os.clock() end
+C_Timer = {After=function(delay,fn) queue[#queue+1]={at=now+delay,fn=fn} end}
+local function advance(seconds)
+    local target = now+seconds
+    while true do
+        table.sort(queue,function(a,b) return a.at<b.at end)
+        if not queue[1] or queue[1].at>target then break end
+        local event=table.remove(queue,1)
+        now=event.at
+        event.fn()
+    end
+    now=target
+end
+local event
+CreateFrame=function() return {RegisterEvent=function() end,SetScript=function(_,_,fn) event=fn end} end
+C_AuctionHouse={
+    IsThrottledMessageSystemReady=function() return ready end,
+    ReplicateItems=function() requests=requests+1 if requestError then error("server offline") end end,
+    GetNumReplicateItems=function() return #auctions end,
+    GetReplicateItemInfo=function(i)
+        local a=auctions[i+1]
+        return "Ring",0,1,2,a.usable~=false,0,0,0,0,a.price,0,0,0,0,0,0,123
+    end,
+    GetReplicateItemLink=function(i) return auctions[i+1].link end,
+}
+local hasDetails,wornLink=true,nil
+C_TooltipInfo={GetHyperlink=function(link) return {lines={{leftText=link}}} end}
+C_PlayerInfo={CanUseItem=function() return true end}
+C_Item={
+    GetItemInfoInstant=function() return 123,nil,nil,"INVTYPE_FINGER",nil,4,0 end,
+    GetItemUniquenessByID=function() return false end,
+    GetItemInfo=function(link) if hasDetails then return link,link,2,30,21,nil,nil,1,"INVTYPE_FINGER" end end,
+    GetItemStats=function(link) return {ITEM_MOD_INTELLECT_SHORT= link=="worn" and 50 or 10} end,
+}
+local mage = UF.levelModel("MAGE",31,"Mage")
+local fixtureStats = C_Item.GetItemStats
+local fixtureTip = C_TooltipInfo.GetHyperlink
+C_Item.GetItemStats=function() return {ITEM_MOD_SPIRIT_SHORT=5} end
+check("level 31 Mage scores Spirit from leveling model",
+    math.abs(UF.levelScore("robe","INVTYPE_CHEST",mage)-5*mage.ITEM_MOD_SPIRIT_SHORT)<1e-6)
+C_Item.GetItemStats=function() return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=19.3} end
+C_TooltipInfo.GetHyperlink=function() return {lines={{rightText="Speed 1.80"}}} end
+check("mage wand scores ranged DPS without phantom speed bonus",
+    math.abs(UF.levelScore("wand","INVTYPE_RANGEDRIGHT",mage)[18]-19.3*mage.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED)<1e-5)
+check("statless melee staff earns zero caster EP",
+    UF.levelScore("staff","INVTYPE_2HWEAPON",mage)[16]==0)
+
+-- Leveling model, usability, rating conversion, tooltip, and weapon rules.
+do
+    local lv29 = UF.levelModel("MAGE",29,"Mage")
+    local lv30 = UF.levelModel("MAGE",30,"Mage")
+    local lv31 = UF.levelModel("MAGE",31,"Mage")
+    check("per-level scaling interpolates smoothly across level 30 without band plateaus",
+        lv29.ITEM_MOD_CRIT_RATING_SHORT < lv30.ITEM_MOD_CRIT_RATING_SHORT and
+        lv30.ITEM_MOD_CRIT_RATING_SHORT < lv31.ITEM_MOD_CRIT_RATING_SHORT and
+        (lv30.ITEM_MOD_CRIT_RATING_SHORT - lv29.ITEM_MOD_CRIT_RATING_SHORT) < 0.25)
+
+    local warrior = UF.levelModel("WARRIOR",35,"Arms/Fury")
+    local protPal = UF.levelModel("PALADIN",35,"Protection")
+    local druidFeral = UF.levelModel("DRUID",35,"Feral Combat")
+    local enhShaman = UF.levelModel("SHAMAN",35,"Enhancement")
+    local rogue = UF.levelModel("ROGUE",35,"Combat")
+    local hunterBM = UF.levelModel("HUNTER",35,"Beast Mastery/Marksmanship")
+    local shadowPriest = UF.levelModel("PRIEST",35,"Shadow")
+
+    check("warrior can use bows as well as guns and crossbows",
+        UF.levelingUsable(100,"INVTYPE_RANGED",2,2,warrior,35) and
+        UF.levelingUsable(101,"INVTYPE_RANGEDRIGHT",2,3,warrior,35))
+    check("dual-wield shaman usability follows actual dual-wield state",
+        UF.levelingUsable(102,"INVTYPE_WEAPONOFFHAND",2,0,enhShaman,35,true) and
+        not UF.levelingUsable(102,"INVTYPE_WEAPONOFFHAND",2,0,enhShaman,35,false))
+    check("relics match their owning class",
+        UF.levelingUsable(103,"INVTYPE_RELIC",4,7,protPal,35) and
+        not UF.levelingUsable(103,"INVTYPE_RELIC",4,7,druidFeral,35) and
+        UF.levelingUsable(104,"INVTYPE_RELIC",4,8,druidFeral,35) and
+        UF.levelingUsable(105,"INVTYPE_RELIC",4,9,enhShaman,35))
+    check("engineering weapon tools are excluded",
+        not UF.levelingUsable(6219,"INVTYPE_WEAPON",2,14,warrior,35) and
+        not UF.levelingUsable(10498,"INVTYPE_WEAPON",2,14,warrior,35))
+
+    -- Off-hand DPS discount, MH speed preference, Hunter stat sticks, Feral paws.
+    C_Item.GetItemStats=function() return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=20} end
+    C_TooltipInfo.GetHyperlink=function() return {lines={{rightText="Speed 2.60"}}} end
+    local slowSword = UF.levelScore("sword","INVTYPE_WEAPON",rogue)
+    C_TooltipInfo.GetHyperlink=function() return {lines={{rightText="Speed 1.50"}}} end
+    local fastDagger = UF.levelScore("dagger","INVTYPE_WEAPON",rogue)
+    check("dual-wield offhand discounts weapon DPS and favors slower MH / faster OH",
+        slowSword[17] < slowSword[16] * 0.6 and slowSword[16] > fastDagger[16] and fastDagger[17] > slowSword[17])
+    check("feral cat/bear ignores weapon DPS on statless weapons",
+        UF.levelScore("staff","INVTYPE_2HWEAPON",druidFeral)[16]==0)
+    C_Item.GetItemStats=function(link)
+        if link=="dps2h" then return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=25} end
+        return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=19,ITEM_MOD_AGILITY_SHORT=12}
+    end
+    C_TooltipInfo.GetHyperlink=function() return {lines={{rightText="Speed 3.00"}}} end
+    check("BM/MM hunter prefers agility melee stat stick over higher melee DPS",
+        UF.levelScore("agistick","INVTYPE_2HWEAPON",hunterBM)[16] > UF.levelScore("dps2h","INVTYPE_2HWEAPON",hunterBM)[16])
+
+    -- Non-mage spell school deduplication and physical vs spell secondary separation.
+    C_Item.GetItemStats=function() return {ITEM_MOD_SPELL_DAMAGE_DONE_SHORT=12} end
+    C_TooltipInfo.GetHyperlink=function()
+        return {lines={{leftText="Equip: Increases damage done by Frost spells and effects by up to 12."}}}
+    end
+    check("off-school spell damage never leaks into generic spell damage on non-mages",
+        UF.levelScore("frostwand","INVTYPE_CLOAK",shadowPriest)==0)
+    C_TooltipInfo.GetHyperlink=function()
+        return {lines={{leftText="Equip: Increases damage done by Shadow spells and effects by up to 12."}}}
+    end
+    check("matching school tooltip damage scores once on non-mages",
+        math.abs(UF.levelScore("shadowcloak","INVTYPE_CLOAK",shadowPriest)-12*shadowPriest.ITEM_MOD_SHADOW_DAMAGE_DONE_SHORT)<1e-5)
+
+    C_Item.GetItemStats=function() return {} end
+    C_TooltipInfo.GetHyperlink=function()
+        return {lines={
+            {leftText="Equip: Improves your chance to get a critical strike with spells by 2%."},
+            {leftText="Equip: Improves your chance to hit with spells by 1%."},
+        }}
+    end
+    check("melee profile ignores spell-only crit and hit tooltips",
+        UF.levelScore("casterring","INVTYPE_FINGER",warrior)==0 and
+        UF.levelScore("casterring","INVTYPE_FINGER",mage) > 0)
+    C_TooltipInfo.GetHyperlink=function()
+        return {lines={
+            {leftText="Equip: Improves your chance to get a critical strike with melee and ranged attacks by 2%."},
+            {leftText="Equip: Improves your chance to hit by 1%."},
+            {leftText="Use: Increases spell power by 50 for 15 sec."},
+        }}
+    end
+    check("caster profile ignores physical-only crit/hit and on-use effects",
+        UF.levelScore("meleering","INVTYPE_FINGER",mage)==0 and
+        UF.levelScore("meleering","INVTYPE_FINGER",warrior) > 0)
+
+    C_TooltipInfo.GetHyperlink=function()
+        return {lines={
+            {leftText="Equip: Restores 6 mana per 5 sec."},
+            {leftText="Equip: Increases your chance to block attacks with a shield by 2%."},
+            {leftText="Equip: Increases the block value of your shield by 15."},
+        }}
+    end
+    local expectedShield = 6*protPal.ITEM_MOD_MANA_REGENERATION_SHORT +
+        2*protPal.ITEM_MOD_BLOCK_RATING_SHORT + 15*protPal.ITEM_MOD_BLOCK_VALUE_SHORT
+    check("MP5, block chance and block value parse from tooltips",
+        math.abs(UF.levelScore("shield","INVTYPE_SHIELD",protPal)-expectedShield)<1e-5)
+
+    local seenRatings = {}
+    GetCombatRatingBonusForCombatRatingValue = function(id, val)
+        seenRatings[id] = val
+        return val / 10
+    end
+    C_Item.GetItemStats=function() return {ITEM_MOD_HIT_RATING_SHORT=10, ITEM_MOD_HASTE_RATING_SHORT=20, ITEM_MOD_DODGE_RATING_SHORT=15} end
+    C_TooltipInfo.GetHyperlink=fixtureTip
+    local mageRated = UF.levelScore("ring","INVTYPE_FINGER",mage)
+    check("casters convert unified hit and haste with spell combat rating IDs and convert dodge rating",
+        seenRatings[8]==10 and seenRatings[20]==20 and seenRatings[3]==15 and
+        math.abs(mageRated - (1*mage.ITEM_MOD_HIT_RATING_SHORT + 2*mage.ITEM_MOD_HASTE_RATING_SHORT + 1.5*mage.ITEM_MOD_DODGE_RATING_SHORT))<1e-5)
+    GetCombatRatingBonusForCombatRatingValue = nil
+end
+C_Item.GetItemStats=fixtureStats
+C_TooltipInfo.GetHyperlink=fixtureTip
+local class,playerLevel="MAGE",32
+UnitClass=function() return class,class end
+UnitLevel=function() return playerLevel end
+GetInventoryItemLink=function(_,s) if s==11 or s==12 then return wornLink end end
+UF.draw=function() end
+UF.enter=function() end
+UF.leave=function() end
+UF.visible=function() return true end
+local function fire(e,...) event(nil,e,...) end
+loadModule("Diagnostics")
+loadModule("Auctionator")
+loadModule("Market")
+UpgradeFinderDB={profile="Caster",gold=30,log={"12:34:56 Previous version entry"}}
+fire("ADDON_LOADED","UpgradeFinder")
+check("old Caster setting migrates to the Mage table and keeps budget",UF.db.profile=="Mage" and UF.db.gold==30 and UF.db.silver==0)
+fire("AUCTION_HOUSE_SHOW")
+Auctionator = {
+    Constants={SCAN_DAY_0=0}, Utilities={SuffixBonusIDs={[12688]=1}},
+    Database={db={
+        ["123"]={m=1,h={["0"]=1}},
+        ["gr:123:1"]={m=200,h={["0"]=250}},
+        ["124"]={m=300,h={["0"]=300}},
+        ["125"]={m=50,h={["-7"]=50}},
+        ["126"]={m=0,h={["0"]=0}},
+        ["p:127"]={m=400,h={["0"]=400}},
+    }},
+}
+for i=1,600 do Auctionator.Database.db["ignore"..i]={} end
+hasDetails=false
+UF.openMarket()
+advance(10)
+check("preview continues waiting for missing details",UF.ranking and UF.unresolved==2)
+hasDetails=true
+fire("ITEM_DATA_LOAD_RESULT",123,true)
+advance(2)
+check("item notification resolves late preview details",UF.unresolved==0 and #UF.rows==2)
+check("Auctionator previews today's gear without saving a snapshot or requesting one",
+    #UF.rows==2 and UF.preview.prices["item:124"]==300 and not UF.db.cache and requests==0)
+check("random gear uses the suffix price and never the aggregate minimum",
+    UF.preview.prices["item:123"..string.rep(":",12).."1:12688"]==200 and not UF.preview.prices["item:123"])
+check("same-day exact scans outrank Auctionator estimates",not UF.auctionatorReader({at=time()-1000}))
+check("Auctionator history older than a week is ignored",not UF.preview.prices["item:125"])
+do
+    local function estimates(saved)
+        local read = UF.auctionatorReader(saved)
+        while true do
+            local done, preview, note = read()
+            if done then return preview, note end
+        end
+    end
+    local db = Auctionator.Database.db
+    local savedPrices = {}
+    for i=1,10 do savedPrices["|cnIQ2:|Hitem:" .. (200+i) .. "::::|h[Ring]|h|r"] = 500 end
+    local twoDaysAgo = {at=time()-2*86400, prices=savedPrices}
+    Auctionator.Database.db = {["301"]={m=90,h={["0"]=90}}}
+    local preview, note = estimates(twoDaysAgo)
+    check("a few items seen today never replace a much larger saved scan",
+        not preview and note:find("cover 1 item but the saved scan covers 10",1,true))
+    for i=1,10 do Auctionator.Database.db[tostring(200+i)] = {m=100+i,h={["-1"]=100+i,["-3"]=1}} end
+    preview = estimates(twoDaysAgo)
+    check("estimates use the newest Auctionator history since the saved scan",
+        preview and preview.items==11 and preview.prices["item:205"]==105 and preview.prices["item:301"]==90 and
+        preview.newestAge==0 and preview.oldestAge==1)
+    preview, note = estimates({at=time()-86400, prices=savedPrices})
+    check("history from the saved scan's own day is not newer than it",
+        not preview and note:find("cover 1 item but the saved scan covers 10",1,true))
+    Auctionator.Database.db = db
+end
+Auctionator=nil
+ready=false
+UF.scan()
+advance(16)
+check("stalled throttle yields retry",not UF.busy and requests==0)
+ready=true
+UF.scan()
+advance(52)
+check("late response is still awaited",UF.busy and UF.status:find("Still waiting"))
+do
+    local _,tone,started,done = UF.activity()
+    check("waiting shows elapsed time without a guessed percentage",tone=="wait" and GetTime()-started==52 and not done)
+end
+auctions={{link="suffix-A",price=500},{link="suffix-A",price=100},{link="suffix-B",price=250},
+    {link="other",price=1,usable=false},{link="bid",price=0}}
+fire("REPLICATE_ITEM_LIST_UPDATE")
+check("snapshot supersedes preview",not UF.preview)
+check("late scan completes with exact variants and lowest buyouts",#UF.rows==2 and UF.db.cache.prices["suffix-A"]==100 and not UF.busy)
+check("scan elapsed includes the server wait and starts the cooldown at receipt",
+    UF.activity()=="2 upgrades found in 52.0s" and UF.scanCooldown()==900)
+local function shoppingList(copper)
+    UF.shoppingPlan(copper)
+    advance(0)
+    local list, spent, gain, ready = UF.shoppingPlan(copper)
+    assert(ready, "planner should finish after draining timers")
+    return list,spent,gain
+end
+local saved = UF.db.cache
+check("cache records real second-copy price",saved.secondPrices["suffix-A"]==500 and not saved.secondPrices["suffix-B"])
+local purchases, spent = shoppingList(350)
+check("budget plans both ring slots from one scan",#purchases==2 and spent==350 and purchases[1].slot~=purchases[2].slot)
+UF.shoppingPlan(1000)
+purchases,spent = shoppingList(99)
+check("new budget invalidates queued calculation",#purchases==0 and spent==0)
+local secondPrices=saved.secondPrices
+saved.secondPrices=nil
+saved.prices["suffix-B"]=nil
+UF.rank()
+purchases,spent=shoppingList(1000)
+check("legacy cache promises one copy per exact link",#purchases==1 and spent==100)
+saved.prices["suffix-B"]=250
+saved.secondPrices=secondPrices
+UF.rank()
+fire("AUCTION_HOUSE_CLOSED")
+auctions={}
+fire("AUCTION_HOUSE_SHOW")
+wornLink="worn"
+UF.scan()
+check("return visit reuses prices and checks changed gear",requests==1 and #UF.rows==0 and saved==UF.db.cache)
+wornLink=nil
+hasDetails=false
+UF.rank()
+advance(1)
+hasDetails=true
+advance(3)
+check("uncached item details retry and finish",#UF.rows==2 and UF.unresolved==0)
+advance(910)
+requestError=true
+UF.scan()
+check("request failure preserves old results",not UF.busy and saved==UF.db.cache and UF.status:find("server offline"))
+requestError=false
+UF.scan()
+for i=1,2001 do auctions[i]={link="new",price=250} end
+fire("REPLICATE_ITEM_LIST_UPDATE")
+fire("AUCTION_HOUSE_CLOSED")
+advance(1)
+check("close mid-read never commits partial prices",saved==UF.db.cache and not UF.busy)
+fire("AUCTION_HOUSE_SHOW")
+UF.scan()
+advance(1)
+check("return visit can finish interrupted snapshot",UF.db.cache.prices.new==250 and #UF.rows==1)
+advance(910)
+UF.scan()
+for i=1,20001 do auctions[i]={link="first",price=250} end
+auctions[20001]={link="last",price=100}
+local reads, classifications = 0, 0
+local getRow, getInstant = C_AuctionHouse.GetReplicateItemInfo, C_Item.GetItemInfoInstant
+C_AuctionHouse.GetReplicateItemInfo=function(i) reads=reads+1 return getRow(i) end
+C_Item.GetItemInfoInstant=function(id)
+    if type(id) == "number" then classifications=classifications+1 end
+    return getInstant(id)
+end
+fire("REPLICATE_ITEM_LIST_UPDATE")
+do
+    local message,tone,started,done,total=UF.activity()
+    check("active scan reports actual row progress",message=="Scanning auctions" and tone=="work" and
+        started and done>0 and done<total and total==20001)
+end
+for _=1,80 do fire("REPLICATE_ITEM_LIST_UPDATE") end
+advance(1)
+check("repeated snapshot notifications do not restart or duplicate reads",reads==20001)
+check("20001 auctions sharing an item ID require only one base classification",classifications==1)
+C_Item.GetItemInfoInstant=getInstant
+C_AuctionHouse.GetReplicateItemInfo=getRow
+check("last auction past 20000 included in cache and ranking",UF.db.cache.total==20001 and
+    UF.db.cache.prices.last==100 and #UF.rows==2)
+playerLevel=40
+fire("PLAYER_LEVEL_UP",40)
+local found
+for _,r in ipairs(UF.rows) do if r.link=="last" then found=r end end
+check("level change applies the next band to saved prices",found and
+    math.abs(found.gain - 10*UF.levelModel("MAGE",40,"Mage").ITEM_MOD_INTELLECT_SHORT)<1e-5)
+playerLevel=60
+fire("PLAYER_LEVEL_UP",60)
+check("end of leveling table shown explicitly",#UF.rows==0 and not UF.db.profile and UF.status:find("level 60"))
+playerLevel,class=31,"DRUID"
+UF.db.profile="Agility"
+UF.rank()
+check("old druid Agility setting migrates to Feral Combat",UF.db.profile=="Feral Combat" and #UF.profiles==2)
+UF.db.profile="Balance"
+UF.rank()
+check("selected available class spec survives rescore",UF.db.profile=="Balance")
+-- Exercise a realistic whole-gold budget from the scanner through the plan.
+class,playerLevel="MAGE",31
+local offers={
+    hood={loc="INVTYPE_HEAD",id=321,int=10,price=100000},
+    vest={loc="INVTYPE_CHEST",id=322,int=8,price=60000},
+    belt={loc="INVTYPE_WAIST",id=323,int=6,price=40000},
+}
+C_Item.GetItemInfoInstant=function(link)
+    for name,offer in pairs(offers) do
+        if name==link or offer.id==link then return offer.id,nil,nil,offer.loc,nil,4,1 end
+    end
+end
+C_Item.GetItemInfo=function(link) return link,link,2,30,20,nil,nil,1,offers[link].loc end
+C_Item.GetItemStats=function(link) return {ITEM_MOD_INTELLECT_SHORT=offers[link].int} end
+advance(910)
+UF.scan()
+auctions={}
+for link,offer in pairs(offers) do auctions[#auctions+1]={link=link,price=offer.price} end
+C_AuctionHouse.GetReplicateItemInfo=function(i)
+    local row=auctions[i+1]
+    return row.link,0,1,2,true,0,0,0,0,row.price,0,0,0,0,0,0,offers[row.link].id
+end
+fire("REPLICATE_ITEM_LIST_UPDATE")
+purchases,spent,gain=shoppingList(100000)
+check("10g buys the 6g vest and 4g belt for a larger combined gain than the 10g hood",
+    #purchases==2 and purchases[1].link~="hood" and purchases[2].link~="hood" and spent==100000 and
+    math.abs(gain-14*mage.ITEM_MOD_INTELLECT_SHORT)<.000002)
+check("clearing budget leaves full individual results available",select(4,UF.shoppingPlan(0)) and #UF.rows==3)
+-- The display order and the currency response order can differ.
+local points = {0,2,20}
+C_ClassTalents={GetActiveConfigID=function() return 77 end}
+C_Traits={
+    GetConfigInfo=function(id) if id==77 then return {treeIDs={99}} end end,
+    GetGroupDisplayInfoByTreeID=function(tree)
+        if tree==99 then return {{groupID=9,orderIndex=1},{groupID=8,orderIndex=0},{groupID=7,orderIndex=2}} end
+    end,
+    GetGroupCurrencyInfo=function(id,ids)
+        assert(id==77 and #ids==3)
+        return {{traitNodeGroupID=7,currencyInfos={{spent=points[3]}}},
+                {traitNodeGroupID=8,currencyInfos={{spent=points[1]}}},
+                {traitNodeGroupID=9,currencyInfos={{spent=points[2]}}}}
+    end,
+}
+C_Item.GetItemStats=function(link)
+    if link=="hood" then return {ITEM_MOD_FROST_DAMAGE_DONE_SHORT=10} end
+    if link=="vest" then return {ITEM_MOD_FIRE_DAMAGE_DONE_SHORT=10} end
+    return {ITEM_MOD_SPELL_POWER_SHORT=1}
+end
+local before = requests
+fire("TRAIT_CONFIG_UPDATED",77)
+purchases=shoppingList(100000)
+check("Frost picks the hood and keeps general spell power",UF.profileLabel=="Frost Mage" and
+    #UF.rows==2 and #purchases==1 and purchases[1].link=="hood")
+points={0,20,2}
+fire("ACTIVE_TALENT_GROUP_CHANGED")
+purchases,spent=shoppingList(100000)
+check("switching to Fire replans from existing prices",UF.profileLabel=="Fire Mage" and
+    #purchases==2 and spent==100000 and requests==before and #UF.rows==2)
+points={20,2,0}
+fire("TRAIT_CONFIG_UPDATED",77)
+check("Arcane ignores both off-school items",UF.profileLabel=="Arcane Mage" and #UF.rows==1 and UF.rows[1].link=="belt")
+local arcane=UF.mageModel(mage)
+local sp31=arcane.ITEM_MOD_SPELL_POWER_SHORT
+C_Item.GetItemStats=function() return {} end
+check("school damage can come from a tooltip",
+    math.abs(UF.levelScore("Equip: Increases damage done by Arcane spells and effects by up to 5.","INVTYPE_HEAD",arcane)-5*sp31)<1e-5)
+do
+    local lines={{leftText="Equip: Increases damage done by Arcane spells and effects by up to 10."}}
+    C_TooltipInfo.GetHyperlink=function() return {lines=lines} end
+    C_Item.GetItemStats=function() return {ITEM_MOD_SPELL_DAMAGE_DONE_SHORT=9} end
+    local function score() return UF.levelScore("robe","INVTYPE_CHEST",arcane) end
+    check("tooltip and aggregate spell damage count only once",math.abs(score()-10*sp31)<1e-5)
+    lines[1].leftText="Equip: Increases damage done by Fire spells and effects by up to 10."
+    check("off-school damage cannot leak into generic damage",score()==0)
+    lines[2]={leftText="Equip: Increases damage and healing done by magical spells and effects by up to 5."}
+    check("separate universal damage on an off-school item survives",math.abs(score()-5*sp31)<1e-5)
+    C_Item.GetItemStats=function() return {ITEM_MOD_SPELL_POWER_SHORT=5,ITEM_MOD_SPELL_DAMAGE_DONE_SHORT=5} end
+    lines[1]=lines[2]
+    lines[2]=nil
+    check("one general bonus exposed twice scores once",math.abs(score()-5*sp31)<1e-5)
+    C_TooltipInfo.GetHyperlink=fixtureTip
+end
+points={11,11,0}
+check("ties preserve base Mage weights",UF.mageModel(mage)==mage and mage.ITEM_MOD_FIRE_DAMAGE_DONE_SHORT==sp31)
+points={0,0,0}
+check("no talent points keeps the Mage profile",UF.mageModel(mage)==mage)
+C_Traits.GetGroupCurrencyInfo=function() return {{traitNodeGroupID=9,currencyInfos={{spent=1}}}} end
+check("unspent trees can be omitted",select(2,UF.mageModel(mage))=="Fire Mage")
+C_Traits.GetGroupCurrencyInfo=function()
+    return {{traitNodeGroupID=7,currencyInfos={{spent=points[3]}}},
+            {traitNodeGroupID=8,currencyInfos={{spent=points[1]}}},
+            {traitNodeGroupID=9,currencyInfos={{spent=points[2]}}}}
+end
+do
+    -- Warlock Shadow/Fire specialization and multi-profile talent auto-detection.
+    class,playerLevel="WARLOCK",31
+    UF.db.profile=nil
+    points={8,12,0} -- Affliction + Demonology = 20 Shadow vs 0 Fire
+    fire("TRAIT_CONFIG_UPDATED",77)
+    check("Affliction/Demonology points combine into Shadow Warlock",
+        UF.db.profile=="Warlock" and UF.profileLabel=="Shadow Warlock")
+    points={0,5,18}
+    fire("TRAIT_CONFIG_UPDATED",77)
+    check("Destruction points switch Warlock to Fire",UF.profileLabel=="Fire Warlock")
+
+    class,playerLevel="WARRIOR",31
+    UF.db.profile=nil
+    points={10,10,0} -- Arms + Fury = 20 vs 0 Protection
+    fire("TRAIT_CONFIG_UPDATED",77)
+    check("Arms and Fury points combine to select Arms/Fury",UF.db.profile=="Arms/Fury")
+    points={5,0,20}
+    fire("TRAIT_CONFIG_UPDATED",77)
+    check("Protection points auto-switch Warrior profile",UF.db.profile=="Protection")
+    UF.db.profile="Arms/Fury"
+    UF.db.manualProfile=true
+    points={0,0,25}
+    fire("TRAIT_CONFIG_UPDATED",77)
+    check("manual profile override survives talent edits",UF.db.profile=="Arms/Fury")
+    fire("ACTIVE_TALENT_GROUP_CHANGED")
+    check("switching talent loadouts clears manual override and follows active tree",
+        not UF.db.manualProfile and UF.db.profile=="Protection")
+    class,playerLevel="MAGE",31
+    UF.db.profile="Mage"
+end
+C_Traits.GetConfigInfo=function() error("config unavailable") end
+check("unavailable trait data keeps the Mage profile",UF.mageModel(mage)==mage)
+C_ClassTalents,C_Traits=nil,nil
+-- Delayed auction rows must join the same snapshot once, even with duplicate
+-- update events. These two listings share a base ID and can occupy both rings.
+advance(910)
+auctions={{link="ring",price=900},{link="ring",price=700},{link="ring",price=800}}
+local start=GetTime()
+local fetches, classCalls, initialReads = 0,0,0
+C_Item.RequestLoadItemDataByID=function(id) assert(id==123) fetches=fetches+1 end
+C_Item.GetItemInfoInstant=function(value)
+    if type(value)=="number" then classCalls=classCalls+1 end
+    return 123,nil,nil,"INVTYPE_FINGER",nil,4,0
+end
+C_Item.GetItemInfo=function(link) return link,link,0,10,1,nil,nil,1,"INVTYPE_FINGER" end
+C_Item.GetItemStats=function() return {ITEM_MOD_INTELLECT_SHORT=2} end
+C_AuctionHouse.GetReplicateItemInfo=function(index)
+    if index==0 then initialReads=initialReads+1 end
+    local complete=index~=2 or GetTime()-start>=1
+    return "Ring",0,1,0,true,1,0,0,0,auctions[index+1].price,0,0,0,0,0,0,123,complete
+end
+C_AuctionHouse.GetReplicateItemLink=function(index)
+    if index==0 or GetTime()-start>=1 then return "ring" end
+end
+UF.scan()
+local requestCount=requests
+fire("REPLICATE_ITEM_LIST_UPDATE")
+advance(.2)
+check("pending rows switch to detail wait",UF.activity():find("Waiting for details") and select(2,UF.activity())=="wait")
+fire("REPLICATE_ITEM_LIST_UPDATE")
+advance(2)
+check("only incomplete rows are retried; one data request per ID per pass",
+    fetches==2 and classCalls==1 and initialReads==1 and requests==requestCount)
+check("recovered offers use their real prices with no invented second copy",
+    UF.db.cache.prices.ring==700 and UF.db.cache.secondPrices.ring==800 and UF.db.cache.missing==0)
+purchases,spent=shoppingList(1500)
+check("two recovered low-level gray rings make a 15-silver shopping plan",#purchases==2 and spent==1500)
+
+advance(910)
+auctions={{link="ring",price=1000}}
+C_AuctionHouse.GetReplicateItemLink=function() return nil end
+UF.scan()
+fire("REPLICATE_ITEM_LIST_UPDATE")
+saved=UF.db.cache
+advance(15)
+check("missing links keep the last complete scan intact",UF.busy and UF.draft.missing==1 and UF.db.cache==saved)
+C_AuctionHouse.GetReplicateItemLink=function() return "ring" end
+requestCount=requests
+for i=1,100 do fire("REPLICATE_ITEM_LIST_UPDATE") end
+advance(2)
+check("late snapshot notifications repair missing links automatically",requests==requestCount and not UF.busy and
+    UF.db.cache.prices.ring==1000 and not UF.db.cache.secondPrices.ring and UF.db.cache.missing==0)
+
+advance(910)
+C_AuctionHouse.GetReplicateItemLink=function() return nil end
+saved=UF.db.cache
+UF.scan()
+fire("REPLICATE_ITEM_LIST_UPDATE")
+UF.cancel()
+advance(6)
+check("cancelled delayed recovery preserves last completed prices",UF.db.cache==saved and not UF.busy)
+-- Partial results stay visible without being persisted. Neither event bursts
+-- nor the original timer may evaluate a resolved link twice.
+do
+    local stats, linkAt, info = C_Item.GetItemStats,C_AuctionHouse.GetReplicateItemLink,C_Item.GetItemInfo
+    local late, readyReads, lateReads = false,0,0
+    C_AuctionHouse.GetReplicateItemLink=function(i) return auctions[i+1].link end
+    C_Item.GetItemStats=function(link)
+        if link=="known" then readyReads=readyReads+1 end
+        if link=="late" then
+            lateReads=lateReads+1
+            if not late then return end
+        end
+        return stats(link)
+    end
+    C_Item.GetItemInfo=function(link)
+        if link=="above" then return nil,nil,nil,nil,60 end
+        return info(link)
+    end
+    auctions={{link="known",price=500},{link="late",price=250},{link="above",price=20}}
+    advance(910)
+    saved=UF.db.cache
+    UF.scan()
+    fire("REPLICATE_ITEM_LIST_UPDATE")
+    advance(15)
+    check("resolved upgrades remain visible while only relevant stats are pending",
+        UF.busy and UF.ranking and UF.unresolved==1 and #UF.rows==1 and UF.db.cache==saved)
+    late=true
+    purchases,spent=shoppingList(1000)
+    check("provisional plan uses only resolved candidates",#purchases==1 and spent==500)
+    local beforeLate=lateReads
+    fire("GET_ITEM_INFO_RECEIVED",999,true)
+    advance(3)
+    check("unrelated item events leave the retry queue asleep",lateReads==beforeLate)
+    for i=1,100 do fire("GET_ITEM_INFO_RECEIVED",123,true) end
+    advance(35)
+    check("late stats complete the scan once without rescoring known variants",
+        not UF.busy and not UF.ranking and #UF.rows==2 and UF.db.cache.prices.late==250 and
+        readyReads==1 and lateReads==beforeLate+1)
+    purchases,spent=shoppingList(1000)
+    check("late stats invalidate the provisional plan",#purchases==2 and spent==750)
+    C_Item.GetItemInfo=info
+    advance(910)
+    saved=UF.db.cache
+    wornLink="equipped"
+    C_Item.GetItemStats=function(link) if link~="equipped" then return stats(link) end end
+    auctions={{link="ring",price=650}}
+    UF.scan()
+    fire("REPLICATE_ITEM_LIST_UPDATE")
+    advance(15)
+    check("a missing equipped score never becomes an empty slot",#UF.rows==0 and UF.unresolved==1 and UF.db.cache==saved)
+    C_Item.GetItemStats=function(link)
+        if link=="equipped" then return {ITEM_MOD_INTELLECT_SHORT=1} end
+        return stats(link)
+    end
+    fire("ITEM_DATA_LOAD_RESULT",123,true)
+    advance(2)
+    check("equipped stats recover automatically",not UF.busy and #UF.rows==1 and UF.db.cache.prices.ring==650)
+    wornLink=nil
+    advance(910)
+    saved=UF.db.cache
+    late=false
+    C_Item.GetItemStats=function(link) if late or link~="slow" then return stats(link) end end
+    auctions={{link="slow",price=100}}
+    UF.scan()
+    fire("REPLICATE_ITEM_LIST_UPDATE")
+    advance(12)
+    UF.cancel()
+    late=true
+    fire("ITEM_DATA_LOAD_RESULT",123,true)
+    advance(60)
+    check("cancelling a comparison restores saved offers and invalidates delayed work",
+        not UF.busy and not UF.draft and UF.db.cache==saved and #UF.rows==1 and UF.rows[1].price==650)
+    fire("AUCTION_HOUSE_CLOSED")
+    fire("AUCTION_HOUSE_SHOW")
+    UF.openMarket()
+    check("reopening does not restart an explicitly cancelled comparison",not UF.busy and UF.db.cache==saved)
+    advance(910)
+    C_AuctionHouse.GetReplicateItemLink=function() return nil end
+    UF.scan()
+    fire("REPLICATE_ITEM_LIST_UPDATE")
+    advance(901)
+    check("a permanently unavailable listing stops at expiry without overwriting saved prices",
+        not UF.busy and UF.db.cache==saved and UF.scanCooldown()==0 and select(2,UF.activity())=="warning")
+    C_Item.GetItemStats,C_AuctionHouse.GetReplicateItemLink=stats,linkAt
+end
+
+advance(910)
+auctions={}
+Auctionator={SavedState={TimeOfLastReplicateScan=time()}, State={FullScanFrameRef={inProgress=true}}}
+requestCount=requests
+UF.scan()
+check("joins a pending Auctionator scan",UF.busy and requests==requestCount)
+UF.cancel()
+auctions={{link="cancelled",price=100}}
+C_AuctionHouse.GetReplicateItemLink=function(i) return auctions[i+1].link end
+Auctionator.State.FullScanFrameRef.inProgress=false
+fire("REPLICATE_ITEM_LIST_UPDATE")
+check("late Auctionator results respect cancellation",not UF.busy and UF.db.cache==saved)
+UF.openMarket()
+check("reopening keeps the cancelled snapshot suppressed",not UF.busy and UF.db.cache==saved)
+UF.scan()
+check("explicit scan can use the cancelled snapshot",UF.db.cache.prices.cancelled==100 and requests==requestCount)
+saved=UF.db.cache
+advance(910)
+Auctionator.SavedState.TimeOfLastReplicateScan=time()
+Auctionator.State.FullScanFrameRef.inProgress=true
+auctions={{link="old",price=1}}
+Auctionator.State.FullScanFrameRef.IsEventRegistered=function() return true end
+UF.scan()
+check("does not date old listings with a pending request's timestamp",UF.busy and UF.db.cache==saved)
+auctions={{link="shared",price=200}}
+C_AuctionHouse.GetReplicateItemLink=function() return "shared" end
+fire("REPLICATE_ITEM_LIST_UPDATE")
+check("shared snapshot completes the scan",not UF.busy and UF.db.cache.prices.shared)
+advance(910)
+Auctionator.State.FullScanFrameRef.inProgress=false
+Auctionator.SavedState.TimeOfLastReplicateScan=time()-50
+UF.openMarket()
+check("newer resident Auctionator snapshot keeps its original age",
+    UF.db.cache.at==time()-50 and requests==requestCount)
+Auctionator=nil
+-- One itemID/itemLevel/suffix group can contain multiple bonus variants.
+-- The strongest does not have to be one of the cheapest five.
+advance(910)
+auctions={}
+for i=1,6 do auctions[i]={link="variant"..i,price=i*100} end
+auctions[7]={link="future",price=1}
+C_AuctionHouse.GetReplicateItemInfo=function(index)
+    return "Ring",0,1,2,true,1,0,0,0,auctions[index+1].price,0,0,0,0,0,0,123,true
+end
+C_AuctionHouse.GetReplicateItemLink=function(index) return auctions[index+1].link end
+C_Item.GetItemInfo=function(link)
+    return "Ring",link,2,25,link=="future" and 33 or 25,nil,nil,1,"INVTYPE_FINGER"
+end
+C_Item.GetItemStats=function(link) return {ITEM_MOD_INTELLECT_SHORT=tonumber(link:match("%d+")) or 100} end
+UF.scan()
+fire("REPLICATE_ITEM_LIST_UPDATE")
+local best=UF.shortlist(UF.rows,false)[1]
+check("sixth and strongest same-group variant wins; over-level offer excluded",
+    #UF.rows==6 and best.link=="variant6" and UF.db.cache.prices.future==1)
+
+local function logged(eventName, detail)
+    for _,entry in ipairs(UF.db.log) do
+        if entry:find(eventName,1,true) and (not detail or entry:find(detail,1,true)) then return entry end
+    end
+end
+check("saved logs retain legacy entries and correlate the snapshot and comparison",
+    logged("Previous version entry") and logged("[session=1 visit=1 scan=2] Snapshot saved","auctions=5") and
+    logged("[session=1 visit=1 scan=2 rank=3] Comparison completed","upgrades=2"))
+check("logs show waits, reasons for incomplete rows, retries and cancellation",
+    logged("Snapshot still pending") and logged("Snapshot read pass completed","missingLink=1") and
+    logged("Snapshot retry scheduled") and logged("Scan cancellation requested","Auction House closed"))
+check("request failures include a stack trace and the request stage",
+    logged("Scan failed","stage=request snapshot") and logged("Scan failed","stack traceback"))
+
+saved=UF.db.cache
+advance(910)
+UF.scan()
+local getLink=C_AuctionHouse.GetReplicateItemLink
+C_AuctionHouse.GetReplicateItemLink=function() error("read test error") end
+fire("REPLICATE_ITEM_LIST_UPDATE")
+check("read failures preserve saved prices and log the failing row and stack",
+    UF.db.cache==saved and not UF.busy and logged("Scan failed","auctionIndex=0") and
+    logged("Scan failed","read test error") and logged("Scan failed","in function 'readRow'"))
+C_AuctionHouse.GetReplicateItemLink=getLink
+
+local getInfo = C_Item.GetItemInfo
+UF.openMarket()
+C_Item.GetItemInfo=function() error("comparison test error") end
+-- Links already read come from memory. Only an unread link asks the client.
+UF.db.cache.prices.unread=100
+UF.rank()
+check("comparison errors retain their phase and Lua stack",
+    not UF.ranking and logged("Comparison failed","stage=score items") and
+    logged("Comparison failed","comparison test error") and logged("Comparison failed","in function 'evaluate'"))
+UF.db.cache.prices.unread=nil
+C_Item.GetItemInfo=getInfo
+UF.openMarket()
+check("reopening retries a failed comparison",#UF.rows==6)
+local optimize = UF.plan
+UF.plan=function() error("planner test error") end
+UF.shoppingPlan(50000)
+advance(0)
+check("planner errors retain the coroutine stack",
+    logged("Plan failed","planner test error") and logged("Plan failed","stack traceback") and
+    select(4,UF.shoppingPlan(50000)))
+UF.plan=optimize
+
+-- A visit can end during recovery. The snapshot is still resident on
+-- return, and no event is required for the periodic fallback to finish.
+do
+    local savedAuctions, oldLink, oldRow = auctions,C_AuctionHouse.GetReplicateItemLink,C_AuctionHouse.GetReplicateItemInfo
+    local available = false
+    advance(910)
+    auctions={{link="variant6",price=700},{link="variant6",price=150}}
+    C_AuctionHouse.GetReplicateItemLink=function(i) if i==0 or available then return "variant6" end end
+    UF.scan()
+    fire("REPLICATE_ITEM_LIST_UPDATE")
+    requestCount=requests
+    advance(8)
+    fire("AUCTION_HOUSE_CLOSED")
+    fire("AUCTION_HOUSE_SHOW")
+    UF.openMarket()
+    advance(25)
+    purchases,spent=shoppingList(1000)
+    check("reopening resumes pending auctions and offers a provisional plan",UF.busy and #purchases==1 and spent==700)
+    available=true
+    advance(31)
+    purchases,spent=shoppingList(1000)
+    check("timer fallback repairs both prices and replans without an event or new request",
+        requests==requestCount and not UF.busy and #purchases==2 and spent==850 and UF.rows[1].price==150)
+    auctions,C_AuctionHouse.GetReplicateItemLink,C_AuctionHouse.GetReplicateItemInfo=savedAuctions,oldLink,oldRow
+    advance(910)
+    UF.scan()
+    fire("REPLICATE_ITEM_LIST_UPDATE")
+end
+
+-- Replay a busy realm: some listings never load, and Forever repeats its
+-- snapshot and item notifications many times a second for the whole scan.
+do
+    local oldRow, oldLink, oldStats = C_AuctionHouse.GetReplicateItemInfo,C_AuctionHouse.GetReplicateItemLink,C_Item.GetItemStats
+    local stuck, stuckReads, storming = {}, 0, false
+    local function storm()
+        if not storming then return end
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        fire("ITEM_DATA_LOAD_RESULT",123,true)
+        C_Timer.After(.1,storm)
+    end
+    local function market(count, missing, priceOf)
+        auctions, stuck = {}, {}
+        for i=1,count do auctions[i]={link="band"..((i-1)%30+1),price=priceOf and priceOf(i) or 1000+i} end
+        for i=1,missing do stuck[i*7] = true end
+    end
+    C_AuctionHouse.GetReplicateItemInfo=function(index)
+        local complete = not stuck[index+1]
+        if not complete then stuckReads=stuckReads+1 end
+        return "Ring",0,1,2,true,1,0,0,0,auctions[index+1].price,0,0,0,0,0,0,123,complete
+    end
+    C_AuctionHouse.GetReplicateItemLink=function(index) return auctions[index+1].link end
+    local function scan()
+        advance(910)
+        UF.scan()
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        storming = true
+        storm()
+    end
+
+    market(100,10)
+    saved=UF.db.cache
+    scan()
+    advance(25)
+    local before = stuckReads
+    advance(60)
+    check("notification storms cannot shorten retries once recovery stalls",
+        UF.busy and stuckReads-before <= 20 and UF.db.cache==saved)
+    check("a scan missing more than 5% of auctions is never saved",UF.draft and UF.draft.missing==10)
+    UF.cancel()
+    storming = false
+    advance(1)
+
+    market(100,3)
+    requestCount = requests
+    scan()
+    advance(30)
+    check("a scan missing at most 5% of auctions settles and is saved",
+        not UF.busy and UF.db.cache.settled and UF.db.cache.missing==3 and UF.db.cache.prices.band1 and
+        logged("Snapshot read settled","unavailable=3") and logged("Snapshot saved","unavailable=3"))
+    check("settled scans report unavailable auctions",
+        UF.activity():find("3 auctions unavailable",1,true) and select(2,UF.activity())=="warning")
+    before = stuckReads
+    advance(120)
+    fire("AUCTION_HOUSE_CLOSED")
+    fire("AUCTION_HOUSE_SHOW")
+    UF.openMarket()
+    advance(5)
+    check("a settled scan stops retrying and is not rescanned on return",
+        stuckReads==before and not UF.busy and requests==requestCount+1)
+    storming = false
+    advance(1)
+
+    -- Item data loads and is then evicted, on every second request.
+    local calls = {}
+    C_Item.GetItemStats=function(link)
+        calls[link] = (calls[link] or 0)+1
+        if calls[link]%2 == 1 then return end
+        return {ITEM_MOD_INTELLECT_SHORT=tonumber(link:match("%d+")) or 1}
+    end
+    wornLink = "wornband"
+    -- Cheaper second copies arrive throughout the scan.
+    market(60,0,function(i) return i <= 30 and 5000 or 1000+i end)
+    local start = GetTime()+910
+    C_AuctionHouse.GetReplicateItemInfo=function(index)
+        local complete = index < 30 or GetTime()-start >= (index-29)*1.5
+        return "Ring",0,1,2,true,1,0,0,0,auctions[index+1].price,0,0,0,0,0,0,123,complete
+    end
+    scan()
+    storming = false
+    advance(5)
+    local most, shrank, sampling = 0, false, true
+    local function sample()
+        if not sampling then return end
+        if #UF.rows < most then shrank = true end
+        most = math.max(most,#UF.rows)
+        C_Timer.After(.25,sample)
+    end
+    sample()
+    advance(150)
+    sampling = false
+    check("upgrades never disappear while delayed listings and evicted item data recover",
+        not shrank and most==29 and #UF.rows==29 and not UF.busy and UF.db.cache.missing==0 and
+        UF.db.cache.prices.band30==1060)
+    wornLink = nil
+    C_AuctionHouse.GetReplicateItemInfo,C_AuctionHouse.GetReplicateItemLink,C_Item.GetItemStats = oldRow,oldLink,oldStats
+    advance(910)
+    auctions = {}
+    for i=1,6 do auctions[i]={link="variant"..i,price=i*100} end
+    auctions[7]={link="future",price=1}
+    UF.scan()
+    fire("REPLICATE_ITEM_LIST_UPDATE")
+end
+
+-- Exercise the actual window entry points with the legacy coin global absent.
+local scripts, texts = {}, {}
+local noop=function() end
+local function widget()
+    local w = {shown=true,value=0}
+    local methods = {
+        LockHighlight=function(self) self.locked=true end,
+        UnlockHighlight=function(self) self.locked=false end,
+        SetScript=function(self,name,fn) scripts[self][name]=fn end,
+        SetText=function(self,text) self.text=text texts[text]=true end,
+        SetValue=function(self,value) self.value=value end,
+        GetValue=function(self) return self.value end,
+        GetWidth=function() return 650 end,
+        GetHeight=function() return 70 end,
+        SetShown=function(self,shown)
+            if self.shown == shown then return end
+            self.shown=shown
+            local handler=scripts[self][shown and "OnShow" or "OnHide"]
+            if handler then handler(self) end
+        end,
+        IsShown=function(self) return self.shown end,
+        IsVisible=function(self) return self.shown end,
+        Show=function(self) self:SetShown(true) end,
+        Hide=function(self) self:SetShown(false) end,
+        Click=function(self) scripts[self].OnClick(self) end,
+        CreateFontString=widget,
+        CreateTexture=widget,
+    }
+    scripts[w]={}
+    return setmetatable(w,{__index=function(_,name) return methods[name] or noop end})
+end
+local frames = {}
+CreateFrame=function(_,name)
+    local frame=widget()
+    if name then frames[name]=frame end
+    return frame
+end
+GameTooltip={IsOwned=function() return false end}
+local searched
+AuctionHouseFrameDisplayMode={Buy="Buy"}
+AuctionHouseFrame={Tabs={widget()},SetDisplayMode=noop,SetTitle=noop,
+    GetCategoriesList=function() return {SetSelectedCategory=noop} end,
+    SetSearchText=function(_,name) searched=name end,SearchBar={StartSearch=noop}}
+PanelTemplates_TabResize, PanelTemplates_SelectTab, PanelTemplates_DeselectTab = noop,noop,noop
+hooksecurefunc=noop
+SlashCmdList, UISpecialFrames = {},{}
+local coinError = false
+C_CurrencyInfo={GetCoinTextureString=function(amount)
+    if coinError then error("coin renderer test error") end
+    return ("coins %d"):format(amount)
+end}
+GetCoinTextureString=nil
+fire("AUCTION_HOUSE_CLOSED")
+loadModule("Window")
+UF.db.gold=0
+fire("AUCTION_HOUSE_SHOW")
+SlashCmdList.UPGRADEFINDER("")
+check("Forever currency API renders auction rows with no coin global",
+    texts["coins 600"] and logged("Finder created","coinFormatter=C_CurrencyInfo"))
+local slider=frames.UpgradeFinderResultsScrollBar
+slider:SetValue(3)
+UF.draw()
+local function clickResult()
+    for button,handlers in pairs(scripts) do
+        if handlers.OnClick and rawget(button,"data") then
+            button:Click()
+            return button
+        end
+    end
+    error("missing result button")
+end
+local originalRows,shortlist=UF.rows,UF.shortlist
+local sorts=0
+UF.shortlist=function(...) sorts=sorts+1 return shortlist(...) end
+local clicked=clickResult()
+check("row opens Buy search",not UF.visible() and searched==clicked.data.name)
+SlashCmdList.UPGRADEFINDER("")
+check("return from Buy keeps the same rows, scroll and highlight without sorting",
+    UF.visible() and UF.rows==originalRows and slider:GetValue()==3 and clicked.locked and sorts==0)
+UF.db.byValue=not UF.db.byValue
+UF.draw()
+check("sort changes invalidate ordering and clear selection",sorts==1 and not clicked.locked)
+UF.shortlist=shortlist
+clickResult()
+fire("PLAYER_EQUIPMENT_CHANGED",11)
+local updated=UF.rows
+SlashCmdList.UPGRADEFINDER("")
+check("gear changes in Buy update comparisons before returning",updated~=originalRows and UF.rows==updated)
+UF.db.gold=1
+UF.draw()
+local pendingPlan=UF.shoppingPlan(10000)
+check("plan calculation shows activity",UF.activity()=="Calculating shopping plan")
+SlashCmdList.UPGRADEFINDER("")
+SlashCmdList.UPGRADEFINDER("")
+check("switching tabs leaves an in-progress plan intact",
+    UF.shoppingPlan(10000)==pendingPlan and not select(4,UF.shoppingPlan(10000)))
+advance(0)
+local renderedPlan
+for text in pairs(texts) do
+    if text:find("Buyout coins 1100",1,true) and text:find("coins 8900 left",1,true) then renderedPlan=true end
+end
+check("Forever currency API renders spent and remaining shopping budget",renderedPlan)
+local readyPlan=UF.shoppingPlan(10000)
+local planRow=clickResult()
+SlashCmdList.UPGRADEFINDER("")
+check("return from Buy reuses the completed shopping plan",
+    UF.shoppingPlan(10000)==readyPlan and planRow.locked and select(4,UF.shoppingPlan(10000)))
+coinError=true
+local previousStatus = UF.status
+UF.rank("display error simulation")
+advance(0)
+check("display errors are logged separately and keep completed comparison results",
+    #UF.rows==6 and not UF.ranking and UF.status==previousStatus and logged("Display failed","coin renderer test error"))
+coinError=false
+UF.draw()
+do
+    UF.db.gold=0
+    local prices=UF.db.cache.prices
+    for i=7,1100 do prices["variant"..i]=100 end
+    local clock=debugprofilestop
+    debugprofilestop=nil
+    UF.rank()
+    debugprofilestop=clock
+    check("comparison shows stage, formatted counts, percentage and timer",
+        texts["Evaluating Mage gear"] and texts["50 / 1,101    4%    0.0s"])
+    advance(0)
+    advance(910)
+    UF.scan()
+    advance(2)
+    for frame,handlers in pairs(scripts) do
+        if handlers.OnUpdate then handlers.OnUpdate(frame,.1) end
+    end
+    check("status ticks during server wait",texts["2.0s"] and texts["Waiting for auction prices…"])
+    UF.cancel()
+    check("cancelling clears active progress",texts["Scan cancelled. Previous results preserved."] and select(3,UF.activity())==nil)
+    local profileButton
+    for button,handlers in pairs(scripts) do
+        local caption = rawget(button,"text")
+        if handlers.OnClick and type(caption)=="string" and caption:find("Mage  ·  Lv.",1,true) then
+            profileButton = button
+            break
+        end
+    end
+    assert(profileButton, "missing profile button")
+    profileButton:Click()
+    check("clicking Profile cycles Mage into manual school override",
+        UF.db.profile=="Arcane Mage" and UF.db.manualProfile==true and UF.profileLabel=="Arcane Mage")
+    profileButton:Click()
+    profileButton:Click()
+    profileButton:Click()
+    check("cycling Profile back to Mage restores automatic mode",
+        UF.db.profile=="Mage" and not UF.db.manualProfile)
+end
+fire("AUCTION_HOUSE_CLOSED")
+SlashCmdList.UPGRADEFINDER(" log ")
+check("diagnostics remain accessible after closing the Auction House",
+    frames.UpgradeFinderLogWindow:IsShown() and texts[UF.logText()])
+fire("PLAYER_LOGOUT")
+fire("ADDON_LOADED","UpgradeFinder")
+check("logs persist across addon reloads with a new session number",
+    logged("[session=1] Session ended") and logged("[session=2] Session started") and logged("Display failed"))
+check("logs explain scan reasons, price choices, recovery and visible changes",
+    logged("Scan started","reason=scan button saved=") and logged("Comparison started","prices=saved scan from") and
+    logged("Using Auctionator estimates","instead of none") and
+    logged("Auctionator estimates skipped","reason=Auctionator price data not loaded") and
+    logged("Snapshot recovery summary","stillWaiting=3 auctions=100") and
+    logged("Upgrades shown","(comparison pass 1 finished)"))
+do
+    local function count(pattern)
+        local found = 0
+        for _,entry in ipairs(UF.db.log) do if entry:find(pattern,1,true) then found = found+1 end end
+        return found
+    end
+    UF.log("scan=99","Scan started","reason=retention test")
+    for i=1,1000 do UF.progress("scan=99","Snapshot read progress","line=%d",i) end
+    check("a long run of progress lines keeps key events and only the newest 300 progress lines",
+        logged("[session=2 scan=99] Scan started") and logged("[session=1] Session ended") and
+        count("] · ")==300 and logged("Snapshot read progress","line=1000") and not logged("Snapshot read progress","line=700"))
+    for _=1,4 do fire("ADDON_LOADED","UpgradeFinder") end
+    check("key events are kept for the last five sessions",
+        logged("[session=2 scan=99] Scan started") and not logged("[session=1]") and logged("[session=6] Session started"))
+    fire("ADDON_LOADED","UpgradeFinder")
+    check("older sessions are forgotten",not logged("[session=2"))
+    for i=1,2010 do UF.log(nil,"Retention test","entry=%d",i) end
+    check("history is bounded and retains the newest entries",
+        #UF.db.log==2000 and UF.db.log[1]:match("entry=11$") and UF.db.log[2000]:match("entry=2010$"))
+end
+print(n .. " checks passed")

@@ -1,0 +1,17 @@
+## Interface: 16001
+## Title: Upgrade Finder
+## Notes: Compare Auction House gear with your equipped items.
+## Author: nsnull
+## Version: 0.4.2
+## Category: Auctions
+## X-License: MIT
+## SavedVariablesPerCharacter: UpgradeFinderDB
+
+Profiles.lua
+Leveling.lua
+Ranking.lua
+Planner.lua
+Diagnostics.lua
+Auctionator.lua
+Market.lua
+Window.lua

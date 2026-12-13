@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Test and Package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Lua 5.1 and zip tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lua5.1 zip unzip
+
+      - name: Check client Lua syntax
+        run: luac5.1 -p UpgradeFinder/*.lua
+
+      - name: Run market and ranking tests
+        run: lua5.1 tests/run.lua
+
+      - name: Run shopping planner tests
+        run: lua5.1 tests/planner.lua
+
+      - name: Verify release package layout
+        run: ./scripts/package.sh

@@ -1,0 +1,66 @@
+local _, UF = ...
+
+local slots = {
+    INVTYPE_HEAD={1}, INVTYPE_NECK={2}, INVTYPE_SHOULDER={3}, INVTYPE_CHEST={5}, INVTYPE_ROBE={5},
+    INVTYPE_WAIST={6}, INVTYPE_LEGS={7}, INVTYPE_FEET={8}, INVTYPE_WRIST={9}, INVTYPE_HAND={10},
+    INVTYPE_FINGER={11,12}, INVTYPE_TRINKET={13,14}, INVTYPE_CLOAK={15}, INVTYPE_WEAPON={16,17},
+    INVTYPE_2HWEAPON={16}, INVTYPE_WEAPONMAINHAND={16}, INVTYPE_WEAPONOFFHAND={17}, INVTYPE_SHIELD={17},
+    INVTYPE_HOLDABLE={17}, INVTYPE_RANGED={18}, INVTYPE_RANGEDRIGHT={18}, INVTYPE_THROWN={18}, INVTYPE_RELIC={18},
+}
+UF.slots = slots
+UF.slotNames = {"Head","Neck","Shoulders","Shirt","Chest","Waist","Legs","Feet","Wrists","Hands","Ring 1","Ring 2",
+    "Trinket 1","Trinket 2","Back","Main hand","Off hand","Ranged"}
+
+-- Missing stats for occupied slots block that comparison until item data loads.
+local function exceedsLimit(equipped, group, limit, slot, twoHand)
+    if not group then return false end
+    local count = 0
+    for index, worn in pairs(equipped) do
+        if index ~= slot and not (twoHand and index == 17) and worn.group == group then
+            count = count + 1
+        end
+    end
+    return count >= limit
+end
+
+function UF.compare(loc, points, equipped, dualWield, group, limit)
+    local best, target, percent
+    for _, slot in ipairs(slots[loc] or {}) do
+        local old = equipped[slot]
+        local main = equipped[16]
+        local off = equipped[17]
+        local blocked = slot == 17 and ((main and main.loc == "INVTYPE_2HWEAPON") or
+            ((loc == "INVTYPE_WEAPON" or loc == "INVTYPE_WEAPONOFFHAND") and not dualWield))
+        if not blocked and (not old or old.points) and not exceedsLimit(equipped, group, limit, slot, loc == "INVTYPE_2HWEAPON") then
+            local cost = old and old.points or 0
+            if loc == "INVTYPE_2HWEAPON" and off then
+                cost = off.points and cost + off.points
+            end
+            if cost then
+                local score = points
+                if type(points) == "table" then score = points[slot] end
+                local gain = score and score - cost
+                if gain and gain > 0 and (not best or gain > best) then
+                    best, target = gain, slot
+                    percent = cost > 0 and gain * 100 / cost or nil
+                end
+            end
+        end
+    end
+    return best, target, percent
+end
+
+function UF.shortlist(rows, byValue)
+    local result = {}
+    for _, row in ipairs(rows) do
+        result[#result+1] = row
+    end
+    table.sort(result, function(a,b)
+        local left = byValue and a.gain/a.price or a.gain
+        local right = byValue and b.gain/b.price or b.gain
+        if left ~= right then return left > right end
+        if a.price ~= b.price then return a.price < b.price end
+        return a.link < b.link
+    end)
+    return result
+end

@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and Publish Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Lua 5.1 and zip tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lua5.1 zip unzip
+
+      - name: Check client Lua syntax
+        run: luac5.1 -p UpgradeFinder/*.lua
+
+      - name: Run market and ranking tests
+        run: lua5.1 tests/run.lua
+
+      - name: Run shopping planner tests
+        run: lua5.1 tests/planner.lua
+
+      - name: Package addon zip
+        run: ./scripts/package.sh "${GITHUB_REF_NAME}"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          EXTRA_ARGS=()
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+          gh release create "${GITHUB_REF_NAME}" dist/UpgradeFinder-*.zip \
+            --verify-tag \
+            --title "Upgrade Finder ${GITHUB_REF_NAME}" \
+            --generate-notes \
+            "${EXTRA_ARGS[@]}"
