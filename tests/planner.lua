@@ -161,7 +161,7 @@ local function verify(label, auctions, gear, budget, expectedGain, expectedPrice
         rows,spent,gain = UF.plan(auctions,gear,budget,function() end)
     end
     assert(close(gain,referenceGain) and spent==referencePrice,
-        ("%s: actual %s EP / %s copper, optimal %s EP / %s copper"):format(label,tostring(gain),
+        ("%s: actual %s score / %s copper, optimal %s score / %s copper"):format(label,tostring(gain),
             tostring(spent),tostring(referenceGain),tostring(referencePrice)))
     local ok,err = pcall(verifyRows,rows,auctions,gear,budget,spent,gain)
     assert(ok,label .. ": " .. tostring(err))
@@ -196,7 +196,7 @@ verify("two upgrades beat the highest points-per-copper choice",{
 verify("two upgrades beat the highest single gain",{
     head("cap",12,8),chest("robe",9,6),auction("greaves","INVTYPE_LEGS",{[7]=9},6)
 }, {},12,18,12)
-verify("same EP takes lower buyout",{head("silk",10,22),head("linen",10,9)}, {},24,10,9)
+verify("same score takes lower buyout",{head("silk",10,22),head("linen",10,9)}, {},24,10,9)
 verify("retain zero gain upgrade",{head("new",12,4)},{[1]=worn("old","INVTYPE_HEAD",12)},4,0,0)
 verify("missing equipped item details lock its slot",{head("cap",10,4)},{[1]=worn("unknown","INVTYPE_HEAD",nil)},4,0,0)
 verify("one ring listing fills only one finger",{ring("only",9,2)}, {},8,9,2)

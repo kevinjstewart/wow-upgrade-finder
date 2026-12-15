@@ -101,7 +101,7 @@ local function prunePurchases(options, paired, tick)
 end
 
 -- Collapse equal costs first. For identical remaining unique-category counts,
--- higher cost can improve the answer only if it buys strictly more EP.
+-- higher cost can improve the answer only if it buys strictly more score.
 local function offer(buckets, key, cost, gain, counts, parent, first, second)
     local bucket = buckets[key]
     if not bucket then bucket = {} buckets[key] = bucket end

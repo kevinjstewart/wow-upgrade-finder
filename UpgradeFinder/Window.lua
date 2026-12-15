@@ -1,15 +1,22 @@
 local _, UF = ...
-local panel, entry, scan, profile, sort, goldInput, silverInput, summary, footer, scrollbar
-local header, planSummary, emptyState
+local panel, entry, scan, profile, sort, goldInput, silverInput, clearBudget
+local slotButton, searchInput, searchPlaceholder, clearSearch, restoreHidden
+local summary, footer, scrollbar, header, planSummary
+local emptyCard, emptyIcon, emptyTitle, emptyBody, emptyAction
 local detail, track, fill, displayFailed
+local popupMenu, popupOwner
+local popupItems = {}
 local showingPlan = false
-local selected, sortedSource, sortedByValue, sortedRows
+local selected, sortedSource, sortedCacheKey, sortedRows
+local slotFilter, searchQuery = "all", ""
+local lastByValue
 local controls, results = {}, {}
 local visibleRows = 1
 local rowHeight = 28
 local scrollbarGutter = 22
 local coinAPI = C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString
 local legacyCoinAPI = GetCoinTextureString
+
 local function coinText(copper)
     if coinAPI then return coinAPI(copper) end
     if legacyCoinAPI then return legacyCoinAPI(copper) end
@@ -31,24 +38,137 @@ local function label(parent, font)
     return f
 end
 
-local function hint(control, title, detail)
+local function hint(control, title, text)
     control:SetScript("OnEnter",function(self)
         GameTooltip:SetOwner(self,"ANCHOR_TOP")
         GameTooltip:SetText(title)
-        GameTooltip:AddLine(detail,1,1,1,true)
+        GameTooltip:AddLine(text,1,1,1,true)
         GameTooltip:Show()
     end)
     control:SetScript("OnLeave",function() GameTooltip:Hide() end)
 end
 
+local slotFilters = {
+    {id="all", label="All slots"},
+    {id="weapons", label="Weapons", slots={[16]=true,[17]=true,[18]=true}},
+    {id="armor", label="Armor", slots={[1]=true,[3]=true,[5]=true,[6]=true,[7]=true,[8]=true,[9]=true,[10]=true,[15]=true}},
+    {id="jewelry", label="Jewelry & Trinkets", slots={[2]=true,[11]=true,[12]=true,[13]=true,[14]=true}},
+    {divider=true},
+    {id="1", label="Head", slots={[1]=true}},
+    {id="2", label="Neck", slots={[2]=true}},
+    {id="3", label="Shoulders", slots={[3]=true}},
+    {id="15", label="Back", slots={[15]=true}},
+    {id="5", label="Chest", slots={[5]=true}},
+    {id="9", label="Wrists", slots={[9]=true}},
+    {id="10", label="Hands", slots={[10]=true}},
+    {id="6", label="Waist", slots={[6]=true}},
+    {id="7", label="Legs", slots={[7]=true}},
+    {id="8", label="Feet", slots={[8]=true}},
+    {id="rings", label="Rings", slots={[11]=true,[12]=true}},
+    {id="trinkets", label="Trinkets", slots={[13]=true,[14]=true}},
+    {id="16", label="Main hand", slots={[16]=true}},
+    {id="17", label="Off hand", slots={[17]=true}},
+    {id="18", label="Ranged", slots={[18]=true}},
+}
+local slotFilterById = {}
+for _, f in ipairs(slotFilters) do
+    if f.id then slotFilterById[f.id] = f end
+end
+
+local function hidePopup()
+    if popupMenu then popupMenu:Hide() end
+    popupOwner = nil
+end
+
+local function showPopup(owner, items)
+    if popupMenu and popupMenu:IsShown() and popupOwner == owner then
+        hidePopup()
+        return
+    end
+    if not popupMenu then
+        popupMenu = CreateFrame("Frame","UpgradeFinderPopupMenu",UIParent,"BackdropTemplate")
+        popupMenu:SetFrameStrata("FULLSCREEN_DIALOG")
+        popupMenu:EnableMouse(true)
+        popupMenu:SetClampedToScreen(true)
+        popupMenu:SetBackdrop({
+            bgFile="Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
+            edgeFile="Interface\\Tooltips\\UI-Tooltip-Border",
+            edgeSize=14,
+            insets={left=3,right=3,top=3,bottom=3},
+        })
+        popupMenu:SetBackdropColor(.08,.07,.06,.96)
+        popupMenu:SetBackdropBorderColor(.7,.56,.34,1)
+        popupMenu:SetScript("OnHide",function() popupOwner = nil end)
+    end
+    popupOwner = owner
+    local y, width = -6, 176
+    for _, btn in ipairs(popupItems) do btn:Hide() end
+    for i, item in ipairs(items) do
+        local btn = popupItems[i]
+        if not btn then
+            btn = CreateFrame("Button",nil,popupMenu)
+            btn:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
+            btn.check = label(btn,"GameFontNormalSmall")
+            btn.check:SetPoint("LEFT",8,0)
+            btn.check:SetWidth(14)
+            btn.text = label(btn,"GameFontHighlightSmall")
+            btn.text:SetPoint("LEFT",22,0)
+            btn.text:SetPoint("RIGHT",-8,0)
+            btn.line = btn:CreateTexture(nil,"ARTWORK")
+            btn.line:SetHeight(1)
+            btn.line:SetPoint("LEFT",8,0)
+            btn.line:SetPoint("RIGHT",-8,0)
+            btn.line:SetColorTexture(.45,.36,.24,.65)
+            popupItems[i] = btn
+        end
+        btn:ClearAllPoints()
+        btn:SetPoint("TOPLEFT",4,y)
+        btn:SetPoint("TOPRIGHT",-4,y)
+        if item.divider then
+            btn:SetHeight(8)
+            btn:EnableMouse(false)
+            btn.check:Hide()
+            btn.text:Hide()
+            btn.line:Show()
+            btn:SetScript("OnClick",nil)
+            y = y - 8
+        else
+            btn:SetHeight(20)
+            btn:EnableMouse(true)
+            btn.line:Hide()
+            btn.check:SetText(item.checked and "*" or "")
+            btn.check:SetTextColor(1,.82,.2)
+            btn.check:Show()
+            btn.text:SetText(item.label)
+            if item.checked then
+                btn.text:SetTextColor(1,.88,.45)
+            else
+                btn.text:SetTextColor(.95,.92,.86)
+            end
+            btn.text:Show()
+            btn:SetScript("OnClick",function()
+                hidePopup()
+                item.onClick()
+            end)
+            y = y - 20
+        end
+        btn:Show()
+    end
+    popupMenu:SetSize(width, -y + 6)
+    popupMenu:ClearAllPoints()
+    popupMenu:SetPoint("TOPLEFT",owner,"BOTTOMLEFT",0,-2)
+    popupMenu:Show()
+end
+
 local function closeFinder()
+    hidePopup()
     AuctionHouseFrame:SetDisplayMode(AuctionHouseFrameDisplayMode.Buy)
     panel:Hide()
 end
 
 local function openAuction(row)
     if not C_AuctionHouse.IsThrottledMessageSystemReady() then
-        UF.warn("Auction House busy. Select the item again in a moment.")
+        UF.warn("The Auction House is busy right now. Click the item again in a moment.")
         return
     end
     selected = row
@@ -59,36 +179,132 @@ local function openAuction(row)
     ah.SearchBar:StartSearch()
 end
 
+local function handleRowClick(row, mouseButton)
+    if not row then return end
+    hidePopup()
+    if mouseButton == "RightButton" then
+        UF.ignoreItem(row)
+        return
+    end
+    if IsShiftKeyDown and IsShiftKeyDown() and ChatEdit_InsertLink then
+        ChatEdit_InsertLink(row.link)
+        return
+    end
+    if IsControlKeyDown and IsControlKeyDown() and DressUpItemLink then
+        DressUpItemLink(row.link)
+        return
+    end
+    openAuction(row)
+end
+
 local function tooltip(b)
     if not b.data then return end
     local r = b.data
     GameTooltip:SetOwner(b,"ANCHOR_RIGHT")
     GameTooltip:SetHyperlink(r.link)
     GameTooltip:AddLine(" ")
-    GameTooltip:AddLine("Replaces " .. (r.old or "an empty slot"), 1,.82,.4,true)
-    if r.off then GameTooltip:AddLine("Also removes " .. r.off, 1,.82,.4,true) end
+    GameTooltip:AddLine("Replaces: " .. (r.old or "Empty slot"), 1,.82,.4,true)
+    if r.off then GameTooltip:AddLine("Also unequips: " .. r.off, 1,.82,.4,true) end
     if r.moved then
-        GameTooltip:AddLine(("Move %s from %s to %s"):format(r.moved.link,
+        GameTooltip:AddLine(("Moves %s from %s to %s"):format(r.moved.link,
             UF.slotNames[r.moved.from],UF.slotNames[r.moved.to]),1,.82,.4,true)
     end
-    GameTooltip:AddLine(("%+.2f EP  (%s)"):format(r.gain, UF.profileLabel or ""),.4,1,.5)
+    GameTooltip:AddLine(("%+.2f upgrade score (%s)"):format(r.gain, UF.profileLabel or ""),.4,1,.5)
     if r.percent then
-        GameTooltip:AddLine(("%+.2f%% compared with replaced gear"):format(r.percent),.4,1,.5)
+        GameTooltip:AddLine(("%+.1f%% stronger than replaced gear"):format(r.percent),.4,1,.5)
     end
-    GameTooltip:AddLine(("%.2f EP per gold"):format(r.gain*10000/r.price),.8,.8,.8)
-    GameTooltip:AddLine("Click to check current listings.",.8,.8,.8)
+    GameTooltip:AddLine(("Value: %.2f score per gold"):format(r.gain*10000/r.price),.8,.8,.8)
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Left-click: Search on Buy tab", .8,.8,.8)
+    GameTooltip:AddLine("Shift-click: Link in chat  •  Ctrl-click: Preview", .7,.7,.7)
+    GameTooltip:AddLine("Right-click: Hide item", .7,.7,.7)
     GameTooltip:Show()
+end
+
+local function activeSort(db)
+    if lastByValue ~= nil and db.byValue ~= lastByValue then
+        db.sortKey = db.byValue and "value" or "gain"
+        db.sortAsc = false
+    end
+    lastByValue = db.byValue
+    local key = db.sortKey or (db.byValue and "value" or "gain")
+    local asc = db.sortAsc
+    if asc == nil then asc = key == "price" or key == "name" or key == "slot" end
+    return key, asc
+end
+
+local function matchesFilters(row)
+    if UF.ignored and UF.ignored[row.link] then return false end
+    local sf = slotFilterById[slotFilter]
+    if sf and sf.slots and not sf.slots[row.slot] then return false end
+    if searchQuery ~= "" then
+        local name = (row.name or ""):lower()
+        if not name:find(searchQuery, 1, true) then return false end
+    end
+    return true
 end
 
 -- Comparisons and plans publish new row tables. A tab switch or footer
 -- refresh only needs to repaint the visible buttons.
-local function ordered(rows, byValue)
-    if rows ~= sortedSource or byValue ~= sortedByValue then
-        sortedRows = UF.shortlist(rows,byValue)
-        sortedSource, sortedByValue = rows, byValue
+local function ordered(rows, sortKey, sortAsc)
+    local cacheKey = table.concat({
+        sortKey, tostring(sortAsc), slotFilter, searchQuery, tostring(UF.ignoredCount or 0)
+    }, "\0")
+    if rows ~= sortedSource or cacheKey ~= sortedCacheKey then
+        local filtered = {}
+        for _, row in ipairs(rows) do
+            if matchesFilters(row) then filtered[#filtered+1] = row end
+        end
+        sortedRows = UF.shortlist(filtered, sortKey, sortAsc)
+        sortedSource, sortedCacheKey = rows, cacheKey
         selected = nil
     end
     return sortedRows
+end
+
+local function setEmptyState(title, bodyText, actionLabel, actionCallback, iconPath)
+    emptyTitle:SetText(title)
+    emptyBody:SetText(bodyText)
+    emptyIcon:SetTexture(iconPath or "Interface\\AddOns\\UpgradeFinder\\Icon")
+    if actionLabel and actionCallback then
+        emptyAction:SetText(actionLabel)
+        emptyAction:SetScript("OnClick", actionCallback)
+        emptyAction:Show()
+    else
+        emptyAction:Hide()
+    end
+    emptyCard:Show()
+end
+
+local function clearBudgetValues()
+    UF.db.gold = 0
+    UF.db.silver = 0
+    goldInput:SetText("")
+    silverInput:SetText("")
+    goldInput:ClearFocus()
+    silverInput:ClearFocus()
+    UF.log(UF.currentContext(),"Budget cleared")
+    scrollbar:SetValue(0)
+    UF.draw()
+end
+
+local function resetAllFilters()
+    slotFilter = "all"
+    searchQuery = ""
+    if searchInput then
+        searchInput:SetText("")
+        searchInput:ClearFocus()
+    end
+    if UF.ignoredCount > 0 then
+        UF.clearIgnored()
+    else
+        scrollbar:SetValue(0)
+        UF.draw()
+    end
+end
+
+local function hasActiveFilter()
+    return slotFilter ~= "all" or searchQuery ~= "" or (UF.ignoredCount or 0) > 0
 end
 
 local function visibleOffers(db)
@@ -98,39 +314,77 @@ local function visibleOffers(db)
         showingPlan = planning
         if not planning then UF.shoppingPlan(0) end
         planSummary:SetShown(planning)
-        local top = planning and -85 or -60
+        local top = planning and -108 or -84
         header:SetPoint("TOPLEFT",0,top)
         header:SetPoint("TOPRIGHT",0,top)
     end
-    emptyState:Hide()
+    emptyCard:Hide()
+    local sortKey, sortAsc = activeSort(db)
     if not planning then
-        return ordered(UF.rows,db.byValue)
+        local list = ordered(UF.rows, sortKey, sortAsc)
+        if #list == 0 then
+            if not db.profile then
+                setEmptyState("No leveling profile",
+                    "Leveling profiles cover levels 1–59. Switch to a leveling character to compare gear.",
+                    nil, nil, "Interface\\Icons\\INV_Misc_Book_09")
+            elseif not UF.currentPrices() and not UF.busy and not UF.ranking then
+                setEmptyState("Ready to find upgrades",
+                    "Scan the Auction House to compare listed gear against what you're wearing.",
+                    "Scan market", function() UF.scan() end, "Interface\\AddOns\\UpgradeFinder\\Icon")
+            elseif #UF.rows > 0 and hasActiveFilter() then
+                setEmptyState("No matching upgrades",
+                    "None of the available upgrades match your current slot filter, search, or hidden items.",
+                    "Reset filters", resetAllFilters, "Interface\\Icons\\INV_Misc_Spyglass_03")
+            elseif not UF.busy and not UF.ranking and UF.currentPrices() then
+                setEmptyState("Your gear is looking great!",
+                    "No listed items beat your currently equipped gear for this profile.",
+                    nil, nil, "Interface\\Icons\\Spell_Holy_GreaterBlessingofKings")
+            end
+        end
+        return list
     end
 
     local plan, spent, gain, ready
     local message
     if not db.profile then
-        message = "No leveling profile for this character."
+        message = "No leveling profile is available for this character."
     elseif not UF.currentPrices() then
-        message = "Scan the market to build a shopping plan."
+        message = "Scan the market first to build a shopping plan."
     else
         plan, spent, gain, ready = UF.shoppingPlan(available)
         if not ready then
-            message = UF.ranking and "Comparing equipment for your shopping plan…" or "Calculating the best shopping plan…"
+            message = UF.ranking and "Comparing gear for your budget…" or "Finding the best upgrades for your budget…"
         end
     end
     if message then
         planSummary:SetText(message)
+        if not UF.currentPrices() and db.profile and not UF.busy and not UF.ranking then
+            setEmptyState("Scan to build your plan",
+                "Run a market scan first so Upgrade Finder can pick the strongest combo for your budget.",
+                "Scan market", function() UF.scan() end, "Interface\\AddOns\\UpgradeFinder\\Icon")
+        end
         return {}
     end
     local provisional = UF.draft or UF.ranking or (UF.unresolved or 0) > 0 or (UF.currentPrices().missing or 0) > 0
-    planSummary:SetText(("%s   •   Buyout %s   •   +%.2f EP   •   %s left"):format(
-        provisional and "Provisional plan" or "Shopping plan", coinText(spent), gain, coinText(available-spent)))
+    planSummary:SetText(("%s   •   Total %s   •   +%.1f score   •   %s left"):format(
+        provisional and "Draft plan" or "Best plan", coinText(spent), gain, coinText(available-spent)))
+    local list = ordered(plan, sortKey, sortAsc)
     if #plan == 0 then
-        emptyState:SetText(provisional and "No matching upgrades found yet." or "No upgrades fit your shopping budget.")
-        emptyState:Show()
+        if provisional then
+            setEmptyState("Building your plan…",
+                "Still checking listings—no matching upgrades have loaded yet.",
+                nil, nil, "Interface\\Icons\\INV_Misc_PocketWatch_01")
+        else
+            setEmptyState("No upgrades fit your budget",
+                "Try raising your budget, or clear it to browse all individual upgrades.",
+                "Clear budget", clearBudgetValues, "Interface\\Icons\\INV_Misc_Coin_02")
+        end
+    elseif #list == 0 and hasActiveFilter() then
+        setEmptyState("No planned items match filter",
+            "Your budget plan has items, but they are hidden by your current slot or search filter.",
+            "Reset filters", resetAllFilters, "Interface\\Icons\\INV_Misc_Spyglass_03")
     end
-    return ordered(plan,db.byValue)
+    return list
 end
 
 local function drawRows(value)
@@ -189,15 +443,62 @@ local function drawActivity()
         fill:SetShown(fraction > 0)
     else
         local wait = UF.scanCooldown()
-        detail:SetText(wait > 0 and ("Next scan in %dm %02ds"):format(math.floor(wait/60),wait%60) or "")
+        detail:SetText(wait > 0 and ("Fresh scan in %dm %02ds"):format(math.floor(wait/60),wait%60) or "")
+    end
+end
+
+local columns = {
+    {key="name", sort="name", title="Item", fraction=.42},
+    {key="slot", sort="slot", title="Replaces", fraction=.18},
+    {key="points", sort="gain", title="Score", fraction=.13},
+    {key="percent", sort="percent", title="Upgrade", fraction=.12},
+    {key="price", sort="price", title="Buyout", fraction=.15},
+}
+
+local function updateHeaderArrows(sortKey, sortAsc)
+    for _, col in ipairs(columns) do
+        local cell = header[col.key]
+        if cell and cell.arrow then
+            if col.sort == sortKey then
+                cell.arrow:Show()
+                if sortAsc then
+                    cell.arrow:SetTexCoord(0, 0.5625, 1, 0)
+                else
+                    cell.arrow:SetTexCoord(0, 0.5625, 0, 1)
+                end
+                cell.label:SetTextColor(1,.95,.7)
+            else
+                cell.arrow:Hide()
+                cell.label:SetTextColor(1,.82,0)
+            end
+        end
     end
 end
 
 local function draw()
     local db = UF.db
-    profile:SetText(db.profile and ("%s  ·  Lv. %d"):format(UF.profileLabel,UnitLevel("player")) or "No leveling profile")
+    local profileCaption = db.profile and ("%s  ·  Lv. %d"):format(UF.profileLabel,UnitLevel("player")) or "No profile available"
+    profile:SetText(profileCaption)
     profile:SetEnabled(#UF.profiles > 1)
-    sort:SetText(db.byValue and "Sort: Value" or "Sort: Gain")
+    if profile.arrow then profile.arrow:SetShown(#UF.profiles > 1) end
+
+    local sortKey, sortAsc = activeSort(db)
+    sort:SetText(sortKey == "value" and "Sort: Best value" or "Sort: Top gain")
+    updateHeaderArrows(sortKey, sortAsc)
+
+    local hasBudget = db.gold > 0 or (db.silver or 0) > 0
+    clearBudget:SetShown(hasBudget)
+
+    local sf = slotFilterById[slotFilter]
+    slotButton:SetText("Slot: " .. (sf and sf.label or "All slots"))
+    if searchPlaceholder then searchPlaceholder:SetShown(searchQuery == "") end
+    clearSearch:SetShown(searchQuery ~= "")
+    local hidden = UF.ignoredCount or 0
+    restoreHidden:SetShown(hidden > 0)
+    if hidden > 0 then
+        restoreHidden:SetText(("Hidden (%d) · Restore"):format(hidden))
+    end
+
     scan:SetText(UF.busy and "Cancel scan" or "Scan market")
     results = visibleOffers(db)
     local maxOffset = math.max(0,#results-visibleRows)
@@ -207,20 +508,20 @@ local function draw()
     scrollbar:SetShown(maxOffset > 0)
     local cache = UF.currentPrices()
     local age = cache and math.max(0,math.floor((time()-cache.at)/60))
-    local freshness = age and ("Prices %dm old"):format(age) or "No saved prices"
+    local freshness = age and (age == 0 and "Updated just now" or ("Updated %dm ago"):format(age)) or "No saved scan yet"
     if UF.preview then
         local function day(age)
             return age == 0 and "today" or age == 1 and "yesterday" or ("%d days ago"):format(age)
         end
         local newest, oldest = UF.preview.newestAge or 0, UF.preview.oldestAge or 0
-        freshness = "Auctionator estimates (" .. (newest == oldest and day(newest) or
+        freshness = "Estimated from Auctionator (" .. (newest == oldest and day(newest) or
             day(oldest) .. " to " .. day(newest)) .. ")"
-    elseif age and age >= 15 then freshness = freshness .. " (stale)" end
-    local auctions = cache and cache.total and ("  •  %d auctions read"):format(cache.total) or ""
+    elseif age and age >= 15 then freshness = freshness .. " (outdated)" end
+    local auctions = cache and cache.total and ("  •  %d auctions scanned"):format(cache.total) or ""
     local missing = (UF.unresolved or 0) + (cache and cache.missing or 0)
-    local unit = showingPlan and "planned" or "upgrades"
+    local unit = showingPlan and (#results == 1 and "planned item" or "planned items") or (#results == 1 and "upgrade" or "upgrades")
     footer:SetText(("%d %s%s  •  %s%s"):format(#results,unit,auctions,freshness,
-        missing > 0 and ((UF.busy or UF.ranking) and "  •  %d pending" or "  •  %d unavailable"):format(missing) or ""))
+        missing > 0 and ((UF.busy or UF.ranking) and "  •  %d loading" or "  •  %d couldn't load"):format(missing) or ""))
     drawRows(scrollbar:GetValue())
     drawActivity()
     displayFailed = false
@@ -244,20 +545,12 @@ local function render(action, work, context)
     track:Hide()
     detail:SetText("")
     summary:SetTextColor(unpack(colors.error))
-    summary:SetText("Display interrupted. Open /upgradefinder log for details.")
+    summary:SetText("Something went wrong updating the list. Type /upgradefinder log for details.")
 end
 
 function UF.draw(context)
     if panel and panel:IsShown() then render("draw",draw,context) end
 end
-
-local columns = {
-    {key="name", title="Item", fraction=.42},
-    {key="slot", title="Replaces", fraction=.18},
-    {key="points", title="Gain (EP)", fraction=.13},
-    {key="percent", title="Upgrade", fraction=.12},
-    {key="price", title="Buyout", fraction=.15},
-}
 
 local function scrollWheel(_,delta)
     scrollbar:SetValue(scrollbar:GetValue()-delta)
@@ -268,6 +561,7 @@ local function createRow(body,index)
     row:SetPoint("TOPLEFT",0,-(index-1)*rowHeight)
     row:SetPoint("TOPRIGHT",-scrollbarGutter,-(index-1)*rowHeight)
     row:SetHeight(rowHeight)
+    row:RegisterForClicks("LeftButtonUp","RightButtonUp")
     row:EnableMouseWheel(true)
     row:SetScript("OnMouseWheel",scrollWheel)
     local background = row:CreateTexture(nil,"BACKGROUND")
@@ -282,7 +576,7 @@ local function createRow(body,index)
     row.percent:SetTextColor(.45,1,.5)
     row:SetScript("OnEnter",tooltip)
     row:SetScript("OnLeave",function() GameTooltip:Hide() end)
-    row:SetScript("OnClick",function(self) openAuction(self.data) end)
+    row:SetScript("OnClick",function(self, mouseButton) handleRowClick(self.data, mouseButton) end)
     return row
 end
 
@@ -294,7 +588,7 @@ local function alignColumns(parent,width,hasIcon)
         local span = width * column.fraction
         cell:SetPoint("LEFT",parent,"LEFT",x+padding,0)
         cell:SetWidth(math.max(1,span-padding-5))
-        cell:SetJustifyH(i>=3 and "RIGHT" or "LEFT")
+        if cell.SetJustifyH then cell:SetJustifyH(i>=3 and "RIGHT" or "LEFT") end
         x = x+span
     end
 end
@@ -325,8 +619,68 @@ local function budgetField(parent, previous, unit, texture, width, digits, maxim
     end)
     input:SetScript("OnEnterPressed",function(self) self:ClearFocus() end)
     input:SetScript("OnEscapePressed",function(self) self:ClearFocus() end)
-    hint(input,"Shopping budget · " .. unit,"Enter a total in gold and silver to plan your purchases. Clear both fields to browse all upgrades.")
+    hint(input,"Budget (" .. unit .. ")","Enter how much you want to spend to get the best combo of upgrades. Leave both blank to browse all upgrades.")
     return input
+end
+
+local function openProfileMenu(owner)
+    if #UF.profiles <= 1 then return end
+    local class = select(2, UnitClass("player"))
+    local items = {
+        {
+            label = "Auto (from talents)",
+            checked = not UF.db.manualProfile,
+            onClick = function()
+                UF.db.manualProfile = nil
+                if class == "MAGE" then UF.db.profile = "Mage"
+                elseif class == "WARLOCK" then UF.db.profile = "Warlock"
+                else UF.db.profile = UF.talentProfile(class) or UF.profiles[1] end
+                scrollbar:SetValue(0)
+                UF.rank("profile selected")
+                UF.draw()
+            end,
+        },
+        {divider = true},
+    }
+    for _, p in ipairs(UF.profiles) do
+        local isAutoBase = (p == "Mage" or p == "Warlock")
+        if not isAutoBase then
+            local target = p
+            items[#items+1] = {
+                label = target,
+                checked = UF.db.manualProfile and UF.db.profile == target,
+                onClick = function()
+                    UF.db.profile = target
+                    UF.db.manualProfile = true
+                    scrollbar:SetValue(0)
+                    UF.rank("profile selected")
+                    UF.draw()
+                end,
+            }
+        end
+    end
+    showPopup(owner, items)
+end
+
+local function openSlotMenu(owner)
+    local items = {}
+    for _, f in ipairs(slotFilters) do
+        if f.divider then
+            items[#items+1] = {divider = true}
+        else
+            local id = f.id
+            items[#items+1] = {
+                label = f.label,
+                checked = slotFilter == id,
+                onClick = function()
+                    slotFilter = id
+                    scrollbar:SetValue(0)
+                    UF.draw()
+                end,
+            }
+        end
+    end
+    showPopup(owner, items)
 end
 
 local function create(ah)
@@ -339,58 +693,131 @@ local function create(ah)
     content:SetPoint("TOPLEFT",10,-32)
     content:SetPoint("BOTTOMRIGHT",-10,7)
     content:EnableMouse(true)
+    content:SetScript("OnMouseDown",hidePopup)
 
+    -- Row 1: Profile dropdown, Sort toggle, Budget + Clear, Scan market
     local profileLabel = label(content,"GameFontNormal")
     profileLabel:SetText("Profile")
     profileLabel:SetPoint("TOPLEFT",4,-7)
-    profile = button(content,"",186,function()
-        for i,p in ipairs(UF.profiles) do
-            if p == UF.db.profile then
-                local nextProfile = UF.profiles[i % #UF.profiles + 1]
-                UF.db.profile = nextProfile
-                local class = select(2, UnitClass("player"))
-                if nextProfile == "Mage" or nextProfile == "Warlock" or nextProfile == UF.talentProfile(class) then
-                    UF.db.manualProfile = nil
-                else
-                    UF.db.manualProfile = true
-                end
-                break
-            end
-        end
-        scrollbar:SetValue(0)
-        UF.rank("profile selected")
-        UF.draw()
+    profile = button(content,"",186,function(self)
+        openProfileMenu(self)
     end)
     profile:SetPoint("LEFT",profileLabel,"RIGHT",8,0)
-    sort = button(content,"",106,function()
-        UF.db.byValue = not UF.db.byValue
+    profile.arrow = profile:CreateTexture(nil,"OVERLAY")
+    profile.arrow:SetTexture("Interface\\Buttons\\UI-SortArrow")
+    profile.arrow:SetTexCoord(0, 0.5625, 0, 1)
+    profile.arrow:SetSize(8,6)
+    profile.arrow:SetPoint("RIGHT",-8,0)
+
+    sort = button(content,"",122,function()
+        hidePopup()
+        local key = activeSort(UF.db)
+        if key == "value" then
+            UF.db.byValue = false
+            UF.db.sortKey = "gain"
+        else
+            UF.db.byValue = true
+            UF.db.sortKey = "value"
+        end
+        UF.db.sortAsc = false
+        lastByValue = UF.db.byValue
         scrollbar:SetValue(0)
         UF.draw()
     end)
-    sort:SetPoint("LEFT",profile,"RIGHT",12,0)
+    sort:SetPoint("LEFT",profile,"RIGHT",10,0)
+
     local budgetLabel = label(content,"GameFontNormal")
-    budgetLabel:SetText("Shopping budget")
-    budgetLabel:SetPoint("LEFT",sort,"RIGHT",16,0)
-    goldInput = budgetField(content,budgetLabel,"gold","Interface\\MoneyFrame\\UI-GoldIcon",61,7,9999999)
-    silverInput = budgetField(content,goldInput,"silver","Interface\\MoneyFrame\\UI-SilverIcon",30,2,99)
+    budgetLabel:SetText("Budget")
+    budgetLabel:SetPoint("LEFT",sort,"RIGHT",14,0)
+    goldInput = budgetField(content,budgetLabel,"gold","Interface\\MoneyFrame\\UI-GoldIcon",58,7,9999999)
+    silverInput = budgetField(content,goldInput,"silver","Interface\\MoneyFrame\\UI-SilverIcon",28,2,99)
     goldInput:SetScript("OnTabPressed",function() silverInput:SetFocus() end)
     silverInput:SetScript("OnTabPressed",function() goldInput:SetFocus() end)
-    hint(profile,"Leveling profile","Follows your class, level, and active talent tree automatically. Click to cycle and override when multiple profiles are available.")
-    hint(sort,"Upgrade order","Gain puts the largest EP improvement first. Value puts the most EP per gold first.")
+    clearBudget = button(content,"Clear",46,clearBudgetValues)
+    clearBudget:SetPoint("LEFT",silverInput,"RIGHT",6,0)
+    clearBudget:Hide()
+    hint(clearBudget,"Clear budget","Remove your budget limit to browse all individual upgrades.")
+
+    hint(profile,"Character profile","Automatically matches your class, level, and talents. Click to choose a profile or return to Auto.")
+    hint(sort,"Sort order","Toggle between Top gain (largest power increase) and Best value (most power per gold). You can also click any column heading.")
     scan = button(content,"Scan market",116,function()
+        hidePopup()
         if UF.busy then UF.cancel() else UF.scan() end
     end)
     scan:SetPoint("TOPRIGHT",-4,0)
+
+    -- Row 2: Slot filter dropdown, Item search box, Hidden items restore
+    slotButton = button(content,"Slot: All slots",148,function(self)
+        openSlotMenu(self)
+    end)
+    slotButton:SetPoint("TOPLEFT",4,-30)
+    slotButton.arrow = slotButton:CreateTexture(nil,"OVERLAY")
+    slotButton.arrow:SetTexture("Interface\\Buttons\\UI-SortArrow")
+    slotButton.arrow:SetTexCoord(0, 0.5625, 0, 1)
+    slotButton.arrow:SetSize(8,6)
+    slotButton.arrow:SetPoint("RIGHT",-8,0)
+    hint(slotButton,"Slot filter","Show only upgrades for a specific gear slot or category.")
+
+    searchInput = CreateFrame("EditBox",nil,content,"InputBoxTemplate")
+    searchInput:SetSize(200,24)
+    searchInput:SetPoint("LEFT",slotButton,"RIGHT",14,0)
+    searchInput:SetAutoFocus(false)
+    searchInput:SetMaxLetters(60)
+    searchPlaceholder = label(searchInput,"GameFontDisableSmall")
+    searchPlaceholder:SetPoint("LEFT",4,0)
+    searchPlaceholder:SetText("Filter by item name…")
+    searchInput:SetScript("OnTextChanged",function(self, userInput)
+        local text = self:GetText() or ""
+        searchQuery = text:lower():match("^%s*(.-)%s*$") or ""
+        if searchPlaceholder then searchPlaceholder:SetShown(text == "") end
+        if clearSearch then clearSearch:SetShown(text ~= "") end
+        if userInput then
+            scrollbar:SetValue(0)
+            UF.draw()
+        end
+    end)
+    searchInput:SetScript("OnEnterPressed",function(self) self:ClearFocus() end)
+    searchInput:SetScript("OnEscapePressed",function(self)
+        if self:GetText() ~= "" then
+            self:SetText("")
+            searchQuery = ""
+            scrollbar:SetValue(0)
+            UF.draw()
+        end
+        self:ClearFocus()
+    end)
+    hint(searchInput,"Search upgrades","Filter the results by item name.")
+
+    clearSearch = button(content,"×",22,function()
+        searchInput:SetText("")
+        searchInput:ClearFocus()
+        searchQuery = ""
+        scrollbar:SetValue(0)
+        UF.draw()
+    end)
+    clearSearch:SetPoint("LEFT",searchInput,"RIGHT",4,0)
+    clearSearch:Hide()
+    hint(clearSearch,"Clear search","Show all items.")
+
+    restoreHidden = button(content,"Hidden (0) · Restore",142,function()
+        hidePopup()
+        UF.clearIgnored()
+    end)
+    restoreHidden:SetPoint("TOPRIGHT",-4,-30)
+    restoreHidden:Hide()
+    hint(restoreHidden,"Restore hidden items","Bring back all items you hid with right-click during this visit.")
+
+    -- Row 3: Status line & progress bar
     summary = label(content)
     detail = label(content)
-    detail:SetPoint("TOPRIGHT",-4,-33)
+    detail:SetPoint("TOPRIGHT",-4,-58)
     detail:SetJustifyH("RIGHT")
     detail:SetWidth(235)
-    summary:SetPoint("TOPLEFT",4,-33)
+    summary:SetPoint("TOPLEFT",4,-58)
     summary:SetPoint("TOPRIGHT",detail,"TOPLEFT",-10,0)
     track = CreateFrame("Frame",nil,content)
-    track:SetPoint("TOPLEFT",4,-52)
-    track:SetPoint("TOPRIGHT",-4,-52)
+    track:SetPoint("TOPLEFT",4,-76)
+    track:SetPoint("TOPRIGHT",-4,-76)
     track:SetHeight(3)
     local background = track:CreateTexture(nil,"BACKGROUND")
     background:SetAllPoints()
@@ -400,19 +827,49 @@ local function create(ah)
     track:Hide()
 
     planSummary = label(content,"GameFontNormal")
-    planSummary:SetPoint("TOPLEFT",4,-60)
-    planSummary:SetPoint("TOPRIGHT",-4,-60)
+    planSummary:SetPoint("TOPLEFT",4,-84)
+    planSummary:SetPoint("TOPRIGHT",-4,-84)
     planSummary:Hide()
+
     header = CreateFrame("Frame",nil,content)
-    header:SetPoint("TOPLEFT",0,-60)
-    header:SetPoint("TOPRIGHT",0,-60)
+    header:SetPoint("TOPLEFT",0,-84)
+    header:SetPoint("TOPRIGHT",0,-84)
     header:SetHeight(24)
     local headerBackground = header:CreateTexture(nil,"BACKGROUND")
     headerBackground:SetAllPoints()
     headerBackground:SetColorTexture(.29,.22,.14,.8)
-    for _,col in ipairs(columns) do
-        header[col.key] = label(header,"GameFontNormal")
-        header[col.key]:SetText(col.title)
+    for i,col in ipairs(columns) do
+        local btn = CreateFrame("Button",nil,header)
+        btn:SetHeight(24)
+        btn:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
+        local text = label(btn,"GameFontNormal")
+        text:SetPoint("TOPLEFT",0,0)
+        text:SetPoint("BOTTOMRIGHT",i >= 3 and -12 or -12,0)
+        text:SetJustifyH(i >= 3 and "RIGHT" or "LEFT")
+        text:SetText(col.title)
+        local arrow = btn:CreateTexture(nil,"OVERLAY")
+        arrow:SetTexture("Interface\\Buttons\\UI-SortArrow")
+        arrow:SetSize(8,6)
+        arrow:SetPoint("RIGHT",-2,0)
+        arrow:Hide()
+        btn.label = text
+        btn.arrow = arrow
+        btn:SetScript("OnClick",function()
+            hidePopup()
+            local currentKey, currentAsc = activeSort(UF.db)
+            if currentKey == col.sort then
+                UF.db.sortAsc = not currentAsc
+            else
+                UF.db.sortKey = col.sort
+                UF.db.sortAsc = col.sort == "price" or col.sort == "name" or col.sort == "slot"
+            end
+            UF.db.byValue = UF.db.sortKey == "value"
+            lastByValue = UF.db.byValue
+            scrollbar:SetValue(0)
+            UF.draw()
+        end)
+        hint(btn,"Sort by " .. col.title,"Click to sort by " .. col.title:lower() .. ". Click again to reverse the order.")
+        header[col.key] = btn
     end
 
     footer = label(content)
@@ -437,9 +894,36 @@ local function create(ah)
     end)
     body:EnableMouseWheel(true)
     body:SetScript("OnMouseWheel",scrollWheel)
-    emptyState = label(body)
-    emptyState:SetPoint("CENTER")
-    emptyState:Hide()
+
+    -- Styled empty-state card with emblem, title, description, and CTA button
+    emptyCard = CreateFrame("Frame","UpgradeFinderEmptyState",body,"BackdropTemplate")
+    emptyCard:SetSize(360,148)
+    emptyCard:SetPoint("CENTER",0,4)
+    emptyCard:SetBackdrop({
+        bgFile="Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
+        edgeFile="Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize=14,
+        insets={left=4,right=4,top=4,bottom=4},
+    })
+    emptyCard:SetBackdropColor(.09,.07,.06,.92)
+    emptyCard:SetBackdropBorderColor(.65,.5,.3,.85)
+    emptyIcon = emptyCard:CreateTexture(nil,"ARTWORK")
+    emptyIcon:SetSize(30,30)
+    emptyIcon:SetPoint("TOP",0,-16)
+    emptyTitle = label(emptyCard,"GameFontNormalLarge")
+    emptyTitle:SetPoint("TOP",emptyIcon,"BOTTOM",0,-8)
+    emptyTitle:SetJustifyH("CENTER")
+    emptyTitle:SetWidth(320)
+    emptyBody = label(emptyCard,"GameFontHighlightSmall")
+    emptyBody:SetPoint("TOP",emptyTitle,"BOTTOM",0,-6)
+    emptyBody:SetJustifyH("CENTER")
+    emptyBody:SetWordWrap(true)
+    emptyBody:SetWidth(310)
+    emptyBody:SetTextColor(.82,.77,.68)
+    emptyAction = button(emptyCard,"Scan market",140,function() UF.scan() end)
+    emptyAction:SetHeight(26)
+    emptyAction:SetPoint("BOTTOM",0,14)
+    emptyCard:Hide()
 
     -- Resizing the AH also resizes every column and changes the number of
     -- visible rows. Reuse the existing row buttons when the window shrinks.
@@ -464,6 +948,7 @@ local function create(ah)
         UF.draw()
     end)
     panel:SetScript("OnHide",function()
+        hidePopup()
         UF.log(UF.currentContext(),"Finder hidden")
     end)
     local elapsed, tick = 0, 0
@@ -508,15 +993,18 @@ end
 function UF.enter()
     if not AuctionHouseFrame then C_AddOns.LoadAddOn("Blizzard_AuctionHouseUI") end
     if not panel then create(AuctionHouseFrame) end
-    UF.status = UF.db.cache and "Saved prices available. Select an item to check live listings." or "Scan the market to compare gear."
+    UF.status = UF.db.cache and "Showing saved prices. Click any item to check live listings." or "Click Scan market to find gear upgrades."
     entry:Show()
 end
 function UF.leave()
+    hidePopup()
     if panel then
         panel:Hide()
         entry:Hide()
         scrollbar:SetValue(0)
-        selected, sortedSource, sortedRows = nil,nil,nil
+        slotFilter, searchQuery = "all", ""
+        if searchInput then searchInput:SetText("") end
+        selected, sortedSource, sortedCacheKey, sortedRows = nil,nil,nil,nil
     end
 end
 function UF.visible()
@@ -538,10 +1026,10 @@ local function showLog()
 
         local title = label(logWindow,"GameFontNormal")
         title:SetPoint("TOPLEFT",16,-17)
-        title:SetText("Upgrade Finder diagnostic log")
+        title:SetText("Upgrade Finder Log")
         local instructions = label(logWindow,"GameFontHighlightSmall")
         instructions:SetPoint("BOTTOMLEFT",16,21)
-        instructions:SetText("Press Ctrl+A, then Ctrl+C to copy the log.")
+        instructions:SetText("Press Ctrl+A, then Ctrl+C to copy this log for bug reports.")
         local close = button(logWindow,"Close",86,function() logWindow:Hide() end)
         close:SetPoint("BOTTOMRIGHT",-16,15)
 
@@ -571,5 +1059,5 @@ SlashCmdList.UPGRADEFINDER = function(message)
     if message and message:match("^%s*(%S+)%s*$") == "log" then showLog() return end
     if entry and entry:IsVisible() then
         if panel:IsShown() then closeFinder() else entry:Click() end
-    else print("Upgrade Finder: visit an auctioneer to open the finder.") end
+    else print("Upgrade Finder: talk to an auctioneer first to open the Upgrade Finder tab.") end
 end

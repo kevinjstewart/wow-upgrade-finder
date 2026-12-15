@@ -8,6 +8,27 @@ local db
 local market, plan, snapshot, duplicateEvents
 local log, progress = UF.log, UF.progress
 UF.rows = {}
+UF.ignored = {}
+UF.ignoredCount = 0
+local ignoreVersion = 0
+
+function UF.ignoreItem(row)
+    if not row or not row.link or UF.ignored[row.link] then return end
+    UF.ignored[row.link] = true
+    UF.ignoredCount = UF.ignoredCount + 1
+    ignoreVersion = ignoreVersion + 1
+    log(UF.currentContext(),"Item hidden","name=%s",tostring(row.name))
+    UF.draw()
+end
+
+function UF.clearIgnored()
+    if UF.ignoredCount == 0 then return end
+    UF.ignored = {}
+    UF.ignoredCount = 0
+    ignoreVersion = ignoreVersion + 1
+    log(UF.currentContext(),"Hidden items restored")
+    UF.draw()
+end
 
 local function ageText(seconds)
     seconds = math.max(0,math.floor(seconds))
@@ -39,7 +60,7 @@ local function showRows(rows, context, reason)
         log(context,"Upgrades shown","%d -> %d (%s)",before,after,reason)
     end
 end
-UF.status = "Scan the market to compare gear."
+UF.status = "Click Scan market to find gear upgrades."
 
 function UF.currentContext()
     return job and job.context or ranking and ranking.context or market and market.context or visit
@@ -102,33 +123,33 @@ end
 function UF.activity()
     if job then
         if job.stage == "read auctions" then
-            return job.pass > 1 and "Rechecking auctions" or "Scanning auctions",
+            return job.pass > 1 and "Checking remaining auctions…" or "Scanning the Auction House…",
                 "work", job.started, job.read, job.total
         end
         return job.message, "wait", job.started
     end
     if ranking then
         if ranking.pass > 1 and ranking.checked == 0 then
-            return ("Waiting for item details (%d remaining)"):format(ranking.total), "wait", ranking.since
+            return ("Loading item details (%d left)…"):format(ranking.total), "wait", ranking.since
         end
-        local label = ranking.pass > 1 and "Rechecking gear" or "Evaluating " .. UF.profileLabel .. " gear"
+        local label = ranking.pass > 1 and "Finishing gear check…" or "Scoring gear for " .. UF.profileLabel .. "…"
         return label, "work", ranking.since, ranking.checked, ranking.total
     end
-    if plan and not plan.ready then return "Calculating shopping plan", "work", plan.started end
+    if plan and not plan.ready then return "Building your shopping plan…", "work", plan.started end
     if notice then return UF.status, notice end
     if market then
         local count = #UF.rows
-        local result = ("%d upgrade%s found"):format(count, count == 1 and "" or "s")
+        local result = count == 0 and "No upgrades found" or ("Found %d upgrade%s"):format(count, count == 1 and "" or "s")
         if market.elapsed then result = result .. (" in %.1fs"):format(market.elapsed) end
         local cache = UF.currentPrices()
         if UF.unresolved > 0 then
-            return result .. ("  •  %d gear comparisons unavailable"):format(UF.unresolved), "warning"
+            return result .. ("  •  %d %s couldn't be scored"):format(UF.unresolved, UF.unresolved == 1 and "item" or "items"), "warning"
         elseif cache and (cache.missing or 0) > 0 then
-            return result .. ("  •  %d auctions unavailable"):format(cache.missing), "warning"
+            return result .. ("  •  %d %s couldn't load"):format(cache.missing, cache.missing == 1 and "auction" or "auctions"), "warning"
         elseif UF.preview then
-            return result .. "  •  Auctionator estimates", "wait"
+            return result .. "  •  Using Auctionator estimates", "wait"
         elseif cache and time()-cache.at >= lifetime then
-            return result .. "  •  Prices are stale", "warning"
+            return result .. "  •  Prices may be outdated", "warning"
         end
         return result, "success"
     end
@@ -234,15 +255,22 @@ function UF.shoppingPlan(budget)
         return {},0,0,true
     end
     if not market then return {},0,0,not UF.ranking end
-    if plan and plan.budget == budget then
+    if plan and plan.budget == budget and plan.ignoreVersion == ignoreVersion then
         return plan.rows,plan.spent,plan.gain,plan.ready
     end
     stopPlan("budget changed")
     local input = market
-    local current = {budget=budget,rows={},spent=0,gain=0,ready=false,slices=0,
+    local candidates = input.candidates
+    if UF.ignoredCount > 0 then
+        candidates = {}
+        for _, offer in ipairs(input.candidates) do
+            if not UF.ignored[offer.link] then candidates[#candidates+1] = offer end
+        end
+    end
+    local current = {budget=budget,ignoreVersion=ignoreVersion,rows={},spent=0,gain=0,ready=false,slices=0,
         context=UF.context(input.context,"plan"),started=GetTime()}
     plan = current
-    log(current.context,"Plan started","budgetCopper=%d candidates=%d",budget,#input.candidates)
+    log(current.context,"Plan started","budgetCopper=%d candidates=%d",budget,#candidates)
     local clock = debugprofilestop
     local deadline, calls
     local function yieldWork()
@@ -250,7 +278,7 @@ function UF.shoppingPlan(budget)
         if (clock and clock() >= deadline) or (not clock and calls >= 200) then coroutine.yield() end
     end
     local worker = coroutine.create(function()
-        return UF.plan(input.candidates,input.gear,budget,yieldWork)
+        return UF.plan(candidates,input.gear,budget,yieldWork)
     end)
     local function resume()
         if plan ~= current or not visit then return end
@@ -262,7 +290,7 @@ function UF.shoppingPlan(budget)
             local trace = UF.trace(rows,worker)
             log(current.context,"Plan failed","slices=%d elapsed=%.3fs\n%s",
                 current.slices,GetTime()-current.started,trace)
-            status("Budget calculation interrupted: " .. UF.errorMessage(trace),current.context)
+            status("Couldn't finish your budget plan: " .. UF.errorMessage(trace),current.context)
         elseif coroutine.status(worker) == "dead" then
             current.rows, current.spent, current.gain, current.ready = rows, spent, gain, true
             log(current.context,"Plan completed","purchases=%d spentCopper=%d gain=%.2f slices=%d elapsed=%.3fs",
@@ -498,7 +526,7 @@ function UF.rank(reason, level, parent, scanStarted)
             if UF.draft and not job then UF.busy = false end
             log(context,"Comparison failed","stage=%s pass=%d variant=%d/%d itemID=%s elapsed=%.3fs\n%s",
                 stage,current.pass,cursor,#todo,link and link:match("item:(%d+)") or "none",GetTime()-current.started,trace)
-            status("Comparison interrupted: " .. UF.errorMessage(trace),context)
+            status("Couldn't finish comparing gear: " .. UF.errorMessage(trace),context)
         end
     end
     batch = function()
@@ -514,7 +542,7 @@ function UF.rank(reason, level, parent, scanStarted)
             log(context,"Comparison skipped","reason=%s level=%d",model and "no saved prices" or "no profile",playerLevel)
             if not model then
                 commitDraft(cache)
-                status("No leveling profile for this class at level " .. playerLevel .. ".",context)
+                status("No leveling profile available for level " .. playerLevel .. " (profiles cover levels 1–59).",context)
             else
                 UF.draw(context)
             end
@@ -575,7 +603,7 @@ function UF.cancel(reason)
         return
     end
     log(job.context,"Scan cancellation requested","reason=%s",reason or "scan button")
-    endJob(job,"Scan cancelled",market and "Scan cancelled. Previous results preserved." or "Scan cancelled.")
+    endJob(job,"Scan cancelled",market and "Scan cancelled — still showing your previous results." or "Scan cancelled.")
 end
 
 local function collect(current, stamp, total)
@@ -690,7 +718,7 @@ local function collect(current, stamp, total)
                 draft.settled = true
                 log(context,"Snapshot read settled","pass=%d auctions=%d unavailable=%d recovered=%d",
                     current.pass,total,#pending,initialMissing-#pending)
-                endJob(current,"Scan completed",("Scanned %d auctions. %d unavailable."):format(total,#pending))
+                endJob(current,"Scan completed",("Scanned %d auctions (%d couldn't load)."):format(total,#pending))
                 UF.rank("snapshot updated",nil,context,current.started)
                 return
             end
@@ -702,7 +730,7 @@ local function collect(current, stamp, total)
             end
             local remaining = stamp+lifetime-time()
             if remaining <= 0 then
-                endJob(current,"Scan stopped",("Snapshot expired with %d auctions unavailable. Scan again."):format(#pending))
+                endJob(current,"Scan stopped",("Scan timed out with %d auctions still missing. Try scanning again."):format(#pending))
                 return
             end
             attempt = attempt+1
@@ -713,7 +741,7 @@ local function collect(current, stamp, total)
             local delay = math.min(retryDelays[attempt] or 30,remaining)
             progress(context,"Snapshot retry scheduled","pass=%d rows=%d delay=%.1fs stalled=%d sampleIndex=%d itemID=%s",
                 current.pass,#retryRows,delay,stalled,retryRows[1],tostring(sampleID))
-            status(("Waiting for details on %d auctions…"):format(#retryRows),context)
+            status(("Loading details for %d auctions…"):format(#retryRows),context)
             return delay
         end
         log(context,"Snapshot read completed","at=%d auctions=%d variants=%d recovered=%d",
@@ -735,7 +763,7 @@ local function collect(current, stamp, total)
         end
     end
     log(context,"Snapshot read started","at=%d auctions=%d",stamp,total)
-    status("Scanning auctions",context)
+    status("Scanning the Auction House…",context)
     batch()
 end
 
@@ -818,7 +846,7 @@ function UF.scan(reason)
     local function run(work)
         local ok, trace = xpcall(work,UF.trace)
         if not ok then
-            local prefix = current.stage == "request snapshot" and "Request failed: " or "Scan interrupted: "
+            local prefix = current.stage == "request snapshot" and "Couldn't start the scan: " or "Scan interrupted: "
             endJob(current,"Scan failed",prefix .. UF.errorMessage(trace),trace)
         end
     end
@@ -829,14 +857,14 @@ function UF.scan(reason)
             polls = polls+1
             if polls == 1 then log(context,"Auction House throttled") end
             if GetTime()-current.started >= 15 then
-                endJob(current,"Scan stopped","Auction House busy. Try Scan again.")
+                endJob(current,"Scan stopped","The Auction House is busy. Wait a moment and try scanning again.")
                 return
             end
             C_Timer.After(.5,request)
             return
         end
         current.stage = "request snapshot"
-        status("Waiting for auction prices…",context)
+        status("Waiting for the Auction House to respond…",context)
         log(context,"Requesting snapshot","throttledPolls=%d wait=%.3fs",polls,GetTime()-current.started)
         AH.ReplicateItems()
         if job ~= current or current.stage ~= "request snapshot" then return end
@@ -845,7 +873,7 @@ function UF.scan(reason)
         C_Timer.After(45,function()
             if job == current and current.stage == "wait for snapshot" then
                 log(context,"Snapshot still pending","elapsed=%.3fs",GetTime()-current.started)
-                status("Still waiting for prices. You can cancel or keep browsing.",context)
+                status("Still waiting on the server — feel free to keep browsing or cancel.",context)
             end
         end)
     end
@@ -864,7 +892,7 @@ function UF.scan(reason)
             if frame and frame.inProgress and (total == 0 or
                 (frame.IsEventRegistered and frame:IsEventRegistered("REPLICATE_ITEM_LIST_UPDATE"))) then
                 current.stage = "wait for snapshot"
-                status("Waiting for Auctionator’s scan…",context)
+                status("Waiting for Auctionator's scan to finish…",context)
                 return
             end
             if total > 0 then
@@ -886,17 +914,17 @@ function UF.scan(reason)
                 age,total,db.cache and db.cache.missing or 0)
             if db.cache and db.cache.at == db.received and ((db.cache.secondPrices and
                 ((db.cache.missing or 0) == 0 or db.cache.settled)) or total == 0) then
-                endJob(current,"Scan reused saved prices","Rechecked saved prices.")
+                endJob(current,"Scan reused saved prices","Refreshed using your saved prices.")
                 UF.rank("saved prices selected",nil,context)
             elseif total > 0 then
                 collect(current,db.received,total)
             else
-                endJob(current,"Scan stopped","No saved prices available.")
+                endJob(current,"Scan stopped","No saved prices available yet. Wait for the cooldown to run a fresh scan.")
             end
             return
         end
         current.stage = "wait for throttle"
-        status("Waiting for the Auction House…",context)
+        status("Connecting to the Auction House…",context)
         requestSnapshot()
     end)
 end
@@ -926,6 +954,7 @@ local function onEvent(event, name)
         stopRanking("Auction House closed")
         stopPlan("Auction House closed")
         UF.preview = nil
+        UF.ignored, UF.ignoredCount, ignoreVersion = {}, 0, 0
         visit, market, snapshot, marketOpened = nil,nil,nil,nil
         UF.leave()
     elseif event == "ITEM_DATA_LOAD_RESULT" or event == "GET_ITEM_INFO_RECEIVED" then
@@ -947,7 +976,7 @@ local function onEvent(event, name)
         if total == 0 then
             if job then
                 discardDraft(true)
-                endJob(job,"Scan stopped","Snapshot contained no auctions. Try Scan again.")
+                endJob(job,"Scan stopped","No auctions were returned. Try scanning again.")
             end
             return
         end

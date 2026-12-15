@@ -50,15 +50,50 @@ function UF.compare(loc, points, equipped, dualWield, group, limit)
     return best, target, percent
 end
 
-function UF.shortlist(rows, byValue)
+function UF.shortlist(rows, sortKey, ascending)
+    if sortKey == true then
+        sortKey, ascending = "value", false
+    elseif sortKey == false or sortKey == nil then
+        sortKey, ascending = "gain", false
+    elseif ascending == nil then
+        ascending = sortKey == "price" or sortKey == "name" or sortKey == "slot"
+    end
     local result = {}
     for _, row in ipairs(rows) do
         result[#result+1] = row
     end
     table.sort(result, function(a,b)
-        local left = byValue and a.gain/a.price or a.gain
-        local right = byValue and b.gain/b.price or b.gain
-        if left ~= right then return left > right end
+        if sortKey == "percent" then
+            if (a.percent == nil) ~= (b.percent == nil) then return a.percent ~= nil end
+            if a.percent and b.percent and a.percent ~= b.percent then
+                if ascending then return a.percent < b.percent end
+                return a.percent > b.percent
+            end
+        elseif sortKey == "price" then
+            if a.price ~= b.price then
+                if ascending then return a.price < b.price end
+                return a.price > b.price
+            end
+        elseif sortKey == "name" then
+            local la, lb = (a.name or ""):lower(), (b.name or ""):lower()
+            if la ~= lb then
+                if ascending then return la < lb end
+                return la > lb
+            end
+        elseif sortKey == "slot" then
+            if a.slot ~= b.slot then
+                if ascending then return a.slot < b.slot end
+                return a.slot > b.slot
+            end
+        else
+            local left = sortKey == "value" and a.gain/a.price or a.gain
+            local right = sortKey == "value" and b.gain/b.price or b.gain
+            if left ~= right then
+                if ascending then return left < right end
+                return left > right
+            end
+        end
+        if a.gain ~= b.gain then return a.gain > b.gain end
         if a.price ~= b.price then return a.price < b.price end
         return a.link < b.link
     end)

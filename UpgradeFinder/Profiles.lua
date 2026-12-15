@@ -18,21 +18,21 @@ local function round(x)
     return math.floor(x * 10000 + 0.5) / 10000
 end
 
--- Physical 1% secondary baseline in Attack Power (1 AP = 1 EP).
+-- Physical 1% secondary baseline in Attack Power (1 AP = 1 score).
 -- Total effective AP scales smoothly from ~85 at level 1 to ~1100 at level 59.
-local function physicalPercentEP(level)
+local function physicalPercentScore(level)
     local d = level - 1
     return 0.85 + 0.205 * d - 0.00055 * d * d
 end
 
--- Caster 1% secondary baseline relative to 1 Intellect ~= 1 EP.
-local function spellPercentEP(level)
+-- Caster 1% secondary baseline relative to 1 Intellect ~= 1 score.
+local function spellPercentScore(level)
     return 0.72 + 0.155 * (level - 1)
 end
 
 -- Below level 20, low-rank spells incur WoW's sub-20 spell coefficient penalty.
 -- Above level 20, base spell damage grows faster than 1 flat Spell Power.
-local function casterSpellPowerEP(level)
+local function casterSpellPowerScore(level)
     if level <= 20 then
         return 1.12 + 1.72 * ((level - 1) / 19) ^ 0.82
     end
@@ -40,13 +40,13 @@ local function casterSpellPowerEP(level)
 end
 
 -- Flat health regen is strongest while health pools are small.
-local function healthRegenEP(level)
+local function healthRegenScore(level)
     local t = (level - 1) / 58
     return 2.55 * (1 - 0.78 * t ^ 0.72)
 end
 
 -- MP5 ramps up once sustained grinding and multi-rank spells begin.
-local function manaRegenEP(level, scale)
+local function manaRegenScore(level, scale)
     local curve
     if level <= 24 then
         curve = lerp(1.55, 3.65, ((level - 1) / 23) ^ 0.75)
@@ -56,14 +56,14 @@ local function manaRegenEP(level, scale)
     return curve * (scale or 1)
 end
 
--- Mob armor divisor (400 + 85 * level) grows with level, reducing EP per armor point.
-local function armorEP(level, scale)
+-- Mob armor divisor (400 + 85 * level) grows with level, reducing score per armor point.
+local function armorScore(level, scale)
     return lerp(0.046, 0.020, (level - 1) / 58) * (scale or 1)
 end
 
 -- Agility per 1% physical crit increases with level (~4-6 at lv1 to ~20-29 at lv60).
 local function agilityCritShare(level, lv1PerCrit, lv59PerCrit)
-    return physicalPercentEP(level) / lerp(lv1PerCrit, lv59PerCrit, (level - 1) / 58)
+    return physicalPercentScore(level) / lerp(lv1PerCrit, lv59PerCrit, (level - 1) / 58)
 end
 
 local function newModel(class, spec, kind, level)
@@ -77,9 +77,9 @@ local function newModel(class, spec, kind, level)
         ITEM_MOD_INTELLECT_SHORT = 0,
         ITEM_MOD_STAMINA_SHORT = 0,
         ITEM_MOD_SPIRIT_SHORT = 0,
-        ITEM_MOD_HEALTH_REGEN_SHORT = round(healthRegenEP(level)),
+        ITEM_MOD_HEALTH_REGEN_SHORT = round(healthRegenScore(level)),
         ITEM_MOD_MANA_REGENERATION_SHORT = 0,
-        RESISTANCE0_NAME = round(armorEP(level, 1)),
+        RESISTANCE0_NAME = round(armorScore(level, 1)),
         ITEM_MOD_ATTACK_POWER_SHORT = 0,
         ITEM_MOD_RANGED_ATTACK_POWER_SHORT = 0,
         ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 0,
@@ -119,8 +119,8 @@ local function newModel(class, spec, kind, level)
     }
 end
 
-local function setPhysicalSecondaries(m, hitEP, critEP, hasteEP)
-    local h, c, s = round(hitEP), round(critEP), round(hasteEP)
+local function setPhysicalSecondaries(m, hitScore, critScore, hasteScore)
+    local h, c, s = round(hitScore), round(critScore), round(hasteScore)
     m.ITEM_MOD_HIT_RATING_SHORT = h
     m.ITEM_MOD_HIT_MELEE_RATING_SHORT = h
     m.ITEM_MOD_HIT_RANGED_RATING_SHORT = h
@@ -132,8 +132,8 @@ local function setPhysicalSecondaries(m, hitEP, critEP, hasteEP)
     m.ITEM_MOD_HASTE_RANGED_RATING_SHORT = s
 end
 
-local function setSpellSecondaries(m, hitEP, critEP, hasteEP)
-    local h, c, s = round(hitEP), round(critEP), round(hasteEP)
+local function setSpellSecondaries(m, hitScore, critScore, hasteScore)
+    local h, c, s = round(hitScore), round(critScore), round(hasteScore)
     m.ITEM_MOD_HIT_RATING_SHORT = h
     m.ITEM_MOD_HIT_SPELL_RATING_SHORT = h
     m.ITEM_MOD_CRIT_RATING_SHORT = c
@@ -159,13 +159,13 @@ local builders = {
             ["Balance"] = function(level)
                 local t = (level - 1) / 58
                 local m = newModel("Druid", "Balance", "Spell", level)
-                local sp = casterSpellPowerEP(level) * 1.05
-                local pct = spellPercentEP(level)
+                local sp = casterSpellPowerScore(level) * 1.05
+                local pct = spellPercentScore(level)
                 m.ITEM_MOD_INTELLECT_SHORT = round(lerp(0.82, 0.76, t))
                 m.ITEM_MOD_STAMINA_SHORT = round(lerp(0.75, 0.80, t))
                 m.ITEM_MOD_SPIRIT_SHORT = round(level <= 22 and lerp(0.72, 0.96, (level - 1) / 21) or lerp(0.96, 0.56, (level - 22) / 37))
                 m.ITEM_MOD_AGILITY_SHORT = round(lerp(0.22, 0.08, t))
-                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenEP(level, 0.92))
+                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenScore(level, 0.92))
                 setSpellPower(m, sp, {"ARCANE", "NATURE"}, 0.12)
                 setSpellSecondaries(m, pct * 0.68, pct * 0.92, pct * 0.85)
                 return m
@@ -175,8 +175,8 @@ local builders = {
                 if level < 10 then
                     -- Pre-Bear Form: hybrid Wrath + staff melee.
                     local m = newModel("Druid", "Feral Combat", "Spell", level)
-                    local sp = casterSpellPowerEP(level) * 0.85
-                    local pct = spellPercentEP(level)
+                    local sp = casterSpellPowerScore(level) * 0.85
+                    local pct = spellPercentScore(level)
                     m.ITEM_MOD_STRENGTH_SHORT = 0.45
                     m.ITEM_MOD_AGILITY_SHORT = 0.35
                     m.ITEM_MOD_INTELLECT_SHORT = 0.95
@@ -184,13 +184,13 @@ local builders = {
                     m.ITEM_MOD_SPIRIT_SHORT = 0.95
                     m.ITEM_MOD_ATTACK_POWER_SHORT = 0.25
                     m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 2.5
-                    m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenEP(level, 0.85))
+                    m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenScore(level, 0.85))
                     setSpellPower(m, sp, {"ARCANE", "NATURE"}, 0.10)
                     setSpellSecondaries(m, pct * 0.65, pct * 0.75, pct * 0.65)
                     return m
                 end
                 local m = newModel("Druid", "Feral Combat", "Melee", level)
-                local pct = physicalPercentEP(level)
+                local pct = physicalPercentScore(level)
                 -- Bear/Cat paws do not use weapon DPS or weapon speed.
                 local heartOfTheWild = level >= 30 and lerp(1.0, 1.12, (level - 30) / 29) or 1.0
                 m.ITEM_MOD_STRENGTH_SHORT = round(2.0 * heartOfTheWild)
@@ -206,7 +206,7 @@ local builders = {
                 m.ITEM_MOD_INTELLECT_SHORT = round(lerp(0.55, 0.72, t))
                 m.ITEM_MOD_SPIRIT_SHORT = round(lerp(0.75, 0.65, t))
                 m.ITEM_MOD_ATTACK_POWER_SHORT = 1.0
-                m.RESISTANCE0_NAME = round(armorEP(level, 1.45))
+                m.RESISTANCE0_NAME = round(armorScore(level, 1.45))
                 m.ITEM_MOD_DODGE_RATING_SHORT = 2.0
                 m.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT = 0.25
                 setPhysicalSecondaries(m, pct * 1.05, pct * 0.96, pct * 0.86)
@@ -220,13 +220,13 @@ local builders = {
             ["Beast Mastery/Marksmanship"] = function(level)
                 local t = (level - 1) / 58
                 local m = newModel("Hunter", "Beast Mastery/Marksmanship", "Ranged", level)
-                local pct = physicalPercentEP(level)
+                local pct = physicalPercentScore(level)
                 m.ITEM_MOD_AGILITY_SHORT = round(2.0 + agilityCritShare(level, 6.5, 48) * 0.85 + 0.15)
                 m.ITEM_MOD_STRENGTH_SHORT = 0.15
                 m.ITEM_MOD_INTELLECT_SHORT = round(lerp(0.58, 1.15, t ^ 1.2))
                 m.ITEM_MOD_STAMINA_SHORT = 0.75
                 m.ITEM_MOD_SPIRIT_SHORT = round(level <= 24 and lerp(0.95, 1.30, (level - 1) / 23) or lerp(1.30, 0.72, (level - 24) / 35))
-                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenEP(level, 1.0))
+                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenScore(level, 1.0))
                 m.ITEM_MOD_ATTACK_POWER_SHORT = 1.0
                 m.ITEM_MOD_RANGED_ATTACK_POWER_SHORT = 1.0
                 -- Melee weapons act primarily as stat sticks, with occasional melee finishes.
@@ -245,14 +245,14 @@ local builders = {
             ["Survival"] = function(level)
                 local t = (level - 1) / 58
                 local m = newModel("Hunter", "Survival", "Ranged", level)
-                local pct = physicalPercentEP(level)
+                local pct = physicalPercentScore(level)
                 local lightningReflexes = level >= 30 and lerp(1.0, 1.15, (level - 30) / 29) or 1.0
                 m.ITEM_MOD_AGILITY_SHORT = round((1.85 + agilityCritShare(level, 6.5, 48) * 0.90 + 0.20) * lightningReflexes)
                 m.ITEM_MOD_STRENGTH_SHORT = 0.55
                 m.ITEM_MOD_INTELLECT_SHORT = round(lerp(0.58, 1.05, t ^ 1.2))
                 m.ITEM_MOD_STAMINA_SHORT = 0.85
                 m.ITEM_MOD_SPIRIT_SHORT = round(lerp(0.95, 0.68, t))
-                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenEP(level, 0.95))
+                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenScore(level, 0.95))
                 m.ITEM_MOD_ATTACK_POWER_SHORT = 1.0
                 m.ITEM_MOD_RANGED_ATTACK_POWER_SHORT = 0.88
                 m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 5.5
@@ -276,13 +276,13 @@ local builders = {
                 return function(level)
                     local t = (level - 1) / 58
                     local m = newModel("Mage", spec, "Spell", level)
-                    local sp = casterSpellPowerEP(level)
-                    local pct = spellPercentEP(level)
+                    local sp = casterSpellPowerScore(level)
+                    local pct = spellPercentScore(level)
                     m.ITEM_MOD_INTELLECT_SHORT = round(lerp(0.92, 1.02, math.sin(math.min(1, t * 1.4) * math.pi * 0.5)))
                     m.ITEM_MOD_STAMINA_SHORT = 0.76
                     m.ITEM_MOD_SPIRIT_SHORT = round(level <= 32 and lerp(0.76, 1.52, (level - 1) / 31) or lerp(1.52, 1.12, (level - 32) / 27))
                     m.ITEM_MOD_AGILITY_SHORT = round(lerp(0.18, 0.06, t))
-                    m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenEP(level, 1.05))
+                    m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenScore(level, 1.05))
                     m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED = round(lerp(1.75, 0.85, t ^ 0.85))
                     setSpellPower(m, sp, schools, 0)
                     setSpellSecondaries(m, pct * 0.58, pct * 0.96, pct * 0.96)
@@ -303,17 +303,17 @@ local builders = {
             ["Protection"] = function(level)
                 local t = (level - 1) / 58
                 local m = newModel("Paladin", "Protection", "Melee", level)
-                local pct = physicalPercentEP(level)
+                local pct = physicalPercentScore(level)
                 m.ITEM_MOD_STRENGTH_SHORT = round(lerp(2.00, 2.15, t))
                 m.ITEM_MOD_AGILITY_SHORT = round(agilityCritShare(level, 5.0, 22) * 0.65 + 0.55)
                 m.ITEM_MOD_STAMINA_SHORT = round(lerp(1.20, 1.42, t))
                 m.ITEM_MOD_INTELLECT_SHORT = round(lerp(0.68, 0.85, t))
                 m.ITEM_MOD_SPIRIT_SHORT = round(lerp(0.65, 0.38, t))
-                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenEP(level, 0.90))
+                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenScore(level, 0.90))
                 m.ITEM_MOD_ATTACK_POWER_SHORT = 1.0
                 m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 9.5
                 m.ITEM_MOD_CR_SPEED_SHORT_MH = 0.5
-                m.RESISTANCE0_NAME = round(armorEP(level, 2.15))
+                m.RESISTANCE0_NAME = round(armorScore(level, 2.15))
                 m.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT = 0.42
                 m.ITEM_MOD_DODGE_RATING_SHORT = 2.7
                 m.ITEM_MOD_PARRY_RATING_SHORT = 3.5
@@ -327,13 +327,13 @@ local builders = {
             ["Retribution"] = function(level)
                 local t = (level - 1) / 58
                 local m = newModel("Paladin", "Retribution", "Melee", level)
-                local pct = physicalPercentEP(level)
+                local pct = physicalPercentScore(level)
                 m.ITEM_MOD_STRENGTH_SHORT = round(lerp(2.02, 2.20, t))
                 m.ITEM_MOD_AGILITY_SHORT = round(agilityCritShare(level, 5.0, 22) * 0.95 + 0.25)
                 m.ITEM_MOD_STAMINA_SHORT = 0.90
                 m.ITEM_MOD_INTELLECT_SHORT = round(lerp(0.55, 0.65, t))
                 m.ITEM_MOD_SPIRIT_SHORT = round(lerp(0.70, 0.45, t))
-                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenEP(level, 0.92))
+                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenScore(level, 0.92))
                 m.ITEM_MOD_ATTACK_POWER_SHORT = 1.0
                 m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 14.0
                 m.ITEM_MOD_CR_SPEED_SHORT_2H = 3.6
@@ -353,13 +353,13 @@ local builders = {
             ["Discipline"] = function(level)
                 local t = (level - 1) / 58
                 local m = newModel("Priest", "Discipline", "Spell", level)
-                local sp = casterSpellPowerEP(level) * 0.86
-                local pct = spellPercentEP(level)
+                local sp = casterSpellPowerScore(level) * 0.86
+                local pct = spellPercentScore(level)
                 m.ITEM_MOD_INTELLECT_SHORT = round(lerp(0.88, 0.98, t))
                 m.ITEM_MOD_STAMINA_SHORT = 0.78
                 m.ITEM_MOD_SPIRIT_SHORT = round(level <= 30 and lerp(1.05, 1.58, (level - 1) / 29) or lerp(1.58, 1.18, (level - 30) / 29))
                 m.ITEM_MOD_AGILITY_SHORT = round(lerp(0.18, 0.06, t))
-                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenEP(level, 0.95))
+                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenScore(level, 0.95))
                 m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED = round(lerp(2.35, 1.00, t ^ 0.8))
                 setSpellPower(m, sp, {"HOLY"}, 0.15)
                 setSpellSecondaries(m, pct * 0.32, pct * 0.38, pct * 0.35)
@@ -369,13 +369,13 @@ local builders = {
                 local t = (level - 1) / 58
                 local m = newModel("Priest", "Shadow", "Spell", level)
                 local shadowScale = level >= 40 and 1.14 or lerp(1.00, 1.10, (level - 1) / 39)
-                local sp = casterSpellPowerEP(level) * shadowScale
-                local pct = spellPercentEP(level)
+                local sp = casterSpellPowerScore(level) * shadowScale
+                local pct = spellPercentScore(level)
                 m.ITEM_MOD_INTELLECT_SHORT = round(lerp(0.86, 0.96, t))
                 m.ITEM_MOD_STAMINA_SHORT = 0.80
                 m.ITEM_MOD_SPIRIT_SHORT = round(level <= 30 and lerp(1.05, 1.55, (level - 1) / 29) or lerp(1.55, 1.12, (level - 30) / 29))
                 m.ITEM_MOD_AGILITY_SHORT = round(lerp(0.18, 0.06, t))
-                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenEP(level, 1.02))
+                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenScore(level, 1.02))
                 m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED = round(lerp(2.05, 0.85, t ^ 0.8))
                 setSpellPower(m, sp, {"SHADOW"}, 0.08)
                 setSpellSecondaries(m, pct * 0.42, pct * 0.34, pct * 0.38)
@@ -389,7 +389,7 @@ local builders = {
             ["Combat"] = function(level)
                 local t = (level - 1) / 58
                 local m = newModel("Rogue", "Combat", "Melee", level)
-                local pct = physicalPercentEP(level)
+                local pct = physicalPercentScore(level)
                 m.ITEM_MOD_STRENGTH_SHORT = 1.0
                 m.ITEM_MOD_AGILITY_SHORT = round(1.0 + agilityCritShare(level, 5.0, 29) * 0.92 + 0.30)
                 m.ITEM_MOD_STAMINA_SHORT = 0.85
@@ -414,14 +414,14 @@ local builders = {
             ["Elemental"] = function(level)
                 local t = (level - 1) / 58
                 local m = newModel("Shaman", "Elemental", "Spell", level)
-                local sp = casterSpellPowerEP(level)
-                local pct = spellPercentEP(level)
+                local sp = casterSpellPowerScore(level)
+                local pct = spellPercentScore(level)
                 m.ITEM_MOD_INTELLECT_SHORT = round(lerp(0.90, 1.02, t))
                 m.ITEM_MOD_STAMINA_SHORT = 0.85
                 m.ITEM_MOD_SPIRIT_SHORT = round(lerp(0.85, 0.62, t))
                 m.ITEM_MOD_AGILITY_SHORT = round(lerp(0.20, 0.08, t))
-                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenEP(level, 1.05))
-                m.RESISTANCE0_NAME = round(armorEP(level, 1.25))
+                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenScore(level, 1.05))
+                m.RESISTANCE0_NAME = round(armorScore(level, 1.25))
                 m.ITEM_MOD_BLOCK_RATING_SHORT = 0.8
                 m.ITEM_MOD_BLOCK_VALUE_SHORT = 0.06
                 setSpellPower(m, sp, {"NATURE"}, 0.12)
@@ -431,13 +431,13 @@ local builders = {
             ["Enhancement"] = function(level)
                 local t = (level - 1) / 58
                 local m = newModel("Shaman", "Enhancement", "Melee", level)
-                local pct = physicalPercentEP(level)
+                local pct = physicalPercentScore(level)
                 m.ITEM_MOD_STRENGTH_SHORT = 2.0
                 m.ITEM_MOD_AGILITY_SHORT = round(agilityCritShare(level, 5.0, 22) * 1.02 + 0.30)
                 m.ITEM_MOD_STAMINA_SHORT = 0.95
                 m.ITEM_MOD_INTELLECT_SHORT = round(lerp(0.62, 0.72, t))
                 m.ITEM_MOD_SPIRIT_SHORT = round(lerp(0.72, 0.48, t))
-                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenEP(level, 1.00))
+                m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenScore(level, 1.00))
                 m.ITEM_MOD_ATTACK_POWER_SHORT = 1.0
                 m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 14.0
                 m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_OH = 7.5
@@ -460,15 +460,15 @@ local builders = {
                 return function(level)
                     local t = (level - 1) / 58
                     local m = newModel("Warlock", spec, "Spell", level)
-                    local sp = casterSpellPowerEP(level)
-                    local pct = spellPercentEP(level)
+                    local sp = casterSpellPowerScore(level)
+                    local pct = spellPercentScore(level)
                     -- Life Tap converts health directly into mana while leveling.
                     m.ITEM_MOD_STAMINA_SHORT = round(lerp(0.84, 0.96, t))
                     m.ITEM_MOD_INTELLECT_SHORT = round(lerp(0.84, 0.88, t))
                     m.ITEM_MOD_SPIRIT_SHORT = round(lerp(0.88, 0.68, t))
                     m.ITEM_MOD_AGILITY_SHORT = round(lerp(0.18, 0.06, t))
-                    m.ITEM_MOD_HEALTH_REGEN_SHORT = round(healthRegenEP(level) * 1.20)
-                    m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenEP(level, 1.00))
+                    m.ITEM_MOD_HEALTH_REGEN_SHORT = round(healthRegenScore(level) * 1.20)
+                    m.ITEM_MOD_MANA_REGENERATION_SHORT = round(manaRegenScore(level, 1.00))
                     m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED = round(lerp(1.80, 0.80, t ^ 0.85))
                     setSpellPower(m, sp, schools, 0)
                     setSpellSecondaries(m, pct * 0.38, pct * 0.34, pct * 0.34)
@@ -488,7 +488,7 @@ local builders = {
             ["Arms/Fury"] = function(level)
                 local t = (level - 1) / 58
                 local m = newModel("Warrior", "Arms/Fury", "Melee", level)
-                local pct = physicalPercentEP(level)
+                local pct = physicalPercentScore(level)
                 m.ITEM_MOD_STRENGTH_SHORT = 2.0
                 m.ITEM_MOD_AGILITY_SHORT = round(agilityCritShare(level, 4.8, 21) * 1.05 + 0.25)
                 m.ITEM_MOD_STAMINA_SHORT = 0.95
@@ -508,7 +508,7 @@ local builders = {
             ["Protection"] = function(level)
                 local t = (level - 1) / 58
                 local m = newModel("Warrior", "Protection", "Melee", level)
-                local pct = physicalPercentEP(level)
+                local pct = physicalPercentScore(level)
                 m.ITEM_MOD_STRENGTH_SHORT = 2.05
                 m.ITEM_MOD_AGILITY_SHORT = round(agilityCritShare(level, 4.8, 21) * 0.85 + 0.55)
                 m.ITEM_MOD_STAMINA_SHORT = round(lerp(1.22, 1.45, t))
@@ -517,7 +517,7 @@ local builders = {
                 m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 11.5
                 m.ITEM_MOD_CR_SPEED_SHORT_MH = 0.5
                 m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED = 1.0
-                m.RESISTANCE0_NAME = round(armorEP(level, 2.20))
+                m.RESISTANCE0_NAME = round(armorScore(level, 2.20))
                 m.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT = 0.42
                 m.ITEM_MOD_DODGE_RATING_SHORT = 2.7
                 m.ITEM_MOD_PARRY_RATING_SHORT = 3.8

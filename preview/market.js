@@ -32,15 +32,49 @@ const equipped = {
   Legs: ['Warden’s Leggings', 40], Back: ['Old Wayfarer’s Cloak', 19], Wrists: ['Worn Wristguards', 21],
   'Trinket 1': ['Empty slot', 0], Head: ['Woolen Hood', 30], Waist: ['Simple Cord', 16], Hands: ['Linen Gloves', 20],
 };
-const change = row => {
-  const baseline = equipped[row.slot][1];
-  return baseline > 0 ? `+${(row.gain / baseline * 100).toFixed(1)}%` : '—';
+
+const slotGroups = {
+  weapons: new Set(['Main hand', 'Off hand', 'Ranged']),
+  armor: new Set(['Head', 'Shoulders', 'Back', 'Chest', 'Wrists', 'Hands', 'Waist', 'Legs', 'Feet']),
+  jewelry: new Set(['Neck', 'Ring 1', 'Ring 2', 'Trinket 1', 'Trinket 2']),
+  rings: new Set(['Ring 1', 'Ring 2']),
+  trinkets: new Set(['Trinket 1', 'Trinket 2']),
 };
+
+const slotOrder = ['Head', 'Neck', 'Shoulders', 'Back', 'Chest', 'Wrists', 'Hands', 'Waist', 'Legs', 'Feet', 'Ring 1', 'Ring 2', 'Trinket 1', 'Trinket 2', 'Main hand', 'Off hand', 'Ranged'];
+
+const percentOf = row => {
+  const baseline = equipped[row.slot][1];
+  return baseline > 0 ? (row.gain / baseline) * 100 : null;
+};
+const change = row => {
+  const pct = percentOf(row);
+  return pct !== null ? `+${pct.toFixed(1)}%` : '—';
+};
+
 const get = id => document.getElementById(id);
-const state = { byValue: false, budget: 0, scanTimer: 0, snapshot: Date.now() - 108_000 };
+const state = {
+  sortKey: 'gain',
+  sortAsc: false,
+  budget: 0,
+  slotFilter: 'all',
+  search: '',
+  hidden: new Set(),
+  scanTimer: 0,
+  snapshot: Date.now() - 108_000,
+  toastTimer: 0,
+};
 const tabs = [...document.querySelectorAll('[data-view]')];
+const sortHeaders = [...document.querySelectorAll('.sort-header')];
 const money = new Intl.NumberFormat('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const price = gold => `${money.format(gold)} <span class="coin" title="gold" aria-label="gold"></span>`;
+
+function showToast(text) {
+  const el = get('toast');
+  el.textContent = text;
+  clearTimeout(state.toastTimer);
+  state.toastTimer = window.setTimeout(() => { el.textContent = ''; }, 3000);
+}
 
 function renderStatus() {
   const progress = get('progress');
@@ -48,11 +82,12 @@ function renderStatus() {
   const age = Math.floor((Date.now() - state.snapshot) / 1000);
   const left = Math.max(0, 900 - age);
   let tone = 'success';
-  let stage = `${listings.length} upgrades found` + (state.duration ? ` in ${state.duration}s` : ' · Sample prices');
-  let detail = left ? `Next scan in ${Math.floor(left / 60)}m ${String(left % 60).padStart(2, '0')}s` : '';
+  const activeCount = listings.length - state.hidden.size;
+  let stage = `Found ${activeCount} upgrade${activeCount === 1 ? '' : 's'}` + (state.duration ? ` in ${state.duration}s` : ' · Sample prices');
+  let detail = left ? `Fresh scan in ${Math.floor(left / 60)}m ${String(left % 60).padStart(2, '0')}s` : '';
   if (state.scanTimer) {
     const seconds = (Date.now() - state.started) / 1000;
-    stage = 'Waiting for auction prices…';
+    stage = 'Waiting for the Auction House to respond…';
     tone = 'wait';
     detail = seconds.toFixed(1) + 's';
     if (seconds < 1) {
@@ -60,14 +95,15 @@ function renderStatus() {
     } else {
       tone = 'work';
       const reading = seconds < 3;
-      stage = reading ? 'Scanning auctions' : 'Evaluating Mage gear';
+      const profileName = get('profile').selectedOptions[0].textContent.replace(/^Auto \(|\) ·.*| ·.*/g, '');
+      stage = reading ? 'Scanning the Auction House…' : `Scoring gear for ${profileName}…`;
       progress.max = listings.length;
       progress.value = Math.floor((seconds - (reading ? 1 : 3)) / 2 * listings.length);
       detail = `${progress.value} / ${progress.max}　${Math.floor(progress.position * 100)}%　${detail}`;
     }
   } else if (state.cancelled || !left) {
     tone = 'warning';
-    stage = state.cancelled ? 'Scan cancelled. Previous results preserved.' : 'Prices are stale';
+    stage = state.cancelled ? 'Scan cancelled — still showing your previous results.' : 'Prices may be outdated';
   }
   get('status').dataset.tone = tone;
   if (get('stage').textContent !== stage) get('stage').textContent = stage;
@@ -79,7 +115,12 @@ function hideTooltip() { get('tooltip').hidden = true; }
 function showTooltip(row, anchor) {
   const tooltip = get('tooltip');
   tooltip.innerHTML = `
-    <div class="tip"><strong class="${row.quality}">${row.name}</strong>${row.slot}<p class="gain">+${row.gain.toFixed(1)} EP · ${change(row)}</p><p>Buyout ${price(row.gold)}</p></div>
+    <div class="tip">
+      <strong class="${row.quality}">${row.name}</strong>${row.slot}
+      <p class="gain">+${row.gain.toFixed(1)} score · ${change(row)}</p>
+      <p>Buyout ${price(row.gold)}</p>
+      <p class="tip-hint">Left-click: Buy tab<br>Shift/Ctrl-click: Link / Preview<br>Right-click: Hide item</p>
+    </div>
     <div class="tip"><strong>Currently equipped</strong>${equipped[row.slot][0]}<p>${row.slot}</p></div>`;
   tooltip.hidden = false;
   const bounds = anchor.getBoundingClientRect();
@@ -92,6 +133,7 @@ function showTooltip(row, anchor) {
 function shoppingPlan(limit) {
   const groups = new Map();
   for (const row of listings) {
+    if (state.hidden.has(row.name)) continue;
     if (!groups.has(row.slot)) groups.set(row.slot, []);
     groups.get(row.slot).push(row);
   }
@@ -117,21 +159,97 @@ function shoppingPlan(limit) {
   return alternatives[alternatives.length - 1];
 }
 
+function matchesFilters(row) {
+  if (state.hidden.has(row.name)) return false;
+  if (state.slotFilter !== 'all') {
+    const group = slotGroups[state.slotFilter];
+    if (group ? !group.has(row.slot) : row.slot !== state.slotFilter) return false;
+  }
+  if (state.search && !row.name.toLowerCase().includes(state.search)) return false;
+  return true;
+}
+
+function compareRows(a, b) {
+  const dir = state.sortAsc ? 1 : -1;
+  if (state.sortKey === 'name') {
+    const cmp = a.name.localeCompare(b.name);
+    if (cmp !== 0) return cmp * dir;
+  } else if (state.sortKey === 'slot') {
+    const cmp = slotOrder.indexOf(a.slot) - slotOrder.indexOf(b.slot);
+    if (cmp !== 0) return cmp * dir;
+  } else if (state.sortKey === 'percent') {
+    const pa = percentOf(a);
+    const pb = percentOf(b);
+    if ((pa === null) !== (pb === null)) return pa === null ? 1 : -1;
+    if (pa !== null && pa !== pb) return (pa - pb) * dir;
+  } else if (state.sortKey === 'price') {
+    if (a.gold !== b.gold) return (a.gold - b.gold) * dir;
+  } else {
+    const metric = row => state.sortKey === 'value' ? row.gain / row.gold : row.gain;
+    const diff = metric(a) - metric(b);
+    if (diff !== 0) return diff * dir;
+  }
+  return b.gain - a.gain || a.gold - b.gold || a.name.localeCompare(b.name);
+}
+
+function showEmptyCard(emblem, title, body, actionLabel, actionFn) {
+  get('empty-emblem').textContent = emblem;
+  get('empty-title').textContent = title;
+  get('empty-body').textContent = body;
+  const btn = get('empty-action');
+  if (actionLabel && actionFn) {
+    btn.textContent = actionLabel;
+    btn.onclick = actionFn;
+    btn.hidden = false;
+  } else {
+    btn.hidden = true;
+  }
+  get('empty-card').hidden = false;
+}
+
+function clearBudget() {
+  goldInput.value = '';
+  silverInput.value = '';
+  state.budget = 0;
+  renderRows();
+}
+
+function resetFilters() {
+  state.slotFilter = 'all';
+  state.search = '';
+  state.hidden.clear();
+  get('slot-filter').value = 'all';
+  get('item-search').value = '';
+  renderRows();
+  renderStatus();
+}
+
 function renderRows() {
   hideTooltip();
+  get('budget-clear').hidden = state.budget <= 0;
+  get('search-clear').hidden = state.search === '';
+  const restoreBtn = get('restore-hidden');
+  restoreBtn.hidden = state.hidden.size === 0;
+  if (state.hidden.size > 0) restoreBtn.textContent = `Hidden (${state.hidden.size}) · Restore`;
+
+  for (const btn of sortHeaders) {
+    const active = btn.dataset.sort === state.sortKey;
+    btn.classList.toggle('active', active);
+    btn.querySelector('.sort-arrow').textContent = active ? (state.sortAsc ? '▲' : '▼') : '';
+  }
+
   const plan = state.budget > 0 ? shoppingPlan(state.budget) : null;
   get('plan-summary').hidden = !plan;
   if (plan) {
     const spent = plan.cost / 10000;
-    get('plan-summary').innerHTML = `Shopping plan · Buyout ${price(spent)} · +${plan.gain.toFixed(2)} EP · ${price((state.budget - plan.cost) / 10000)} left`;
+    get('plan-summary').innerHTML = `Best plan · Total ${price(spent)} · +${plan.gain.toFixed(1)} score · ${price((state.budget - plan.cost) / 10000)} left`;
   }
-  const filtered = [...(plan ? plan.rows : listings)]
-    .sort((a, b) => {
-      const metric = row => state.byValue ? row.gain / row.gold : row.gain;
-      return metric(b) - metric(a) || a.gold - b.gold || a.name.localeCompare(b.name);
-    });
+  const source = plan ? plan.rows : listings;
+  const filtered = source.filter(matchesFilters).sort(compareRows);
   get('results').scrollTop = 0;
   get('rows').replaceChildren();
+  get('empty-card').hidden = true;
+
   for (const row of filtered) {
     const tr = get('rows').insertRow();
     tr.innerHTML = `<td><button class="item ${row.quality}" type="button" aria-describedby="tooltip"><span class="item-icon" aria-hidden="true">${row.icon}</span>${row.name}</button></td>
@@ -141,16 +259,39 @@ function renderRows() {
     item.addEventListener('blur', hideTooltip);
     tr.addEventListener('mouseenter', () => showTooltip(row, item));
     tr.addEventListener('mouseleave', hideTooltip);
-    tr.addEventListener('click', () => {
+    tr.addEventListener('contextmenu', event => {
+      event.preventDefault();
+      state.hidden.add(row.name);
+      showToast(`Hid ${row.name}`);
+      renderRows();
+      renderStatus();
+    });
+    tr.addEventListener('click', event => {
+      if (event.shiftKey) {
+        showToast(`Linked [${row.name}] in chat`);
+        return;
+      }
+      if (event.ctrlKey || event.metaKey) {
+        showToast(`Previewing ${row.name} in Dressing Room`);
+        return;
+      }
       get('rows').querySelector('.selected')?.classList.remove('selected');
       tr.classList.add('selected');
       setView('Buy', row);
     });
   }
-  if (!filtered.length) get('rows').innerHTML = '<tr><td class="empty" colspan="5">No upgrades fit your shopping budget.</td></tr>';
-  const unit = plan ? 'planned' : filtered.length === 1 ? 'upgrade' : 'upgrades';
-  get('count').textContent = `${filtered.length} ${unit} · ${listings.length} auctions read`;
-  get('sort').textContent = state.byValue ? 'Value' : 'Gain';
+
+  if (!filtered.length) {
+    if (plan && plan.rows.length === 0) {
+      showEmptyCard('⚖', 'No upgrades fit your budget', 'Try raising your budget, or clear it to browse all individual upgrades.', 'Clear budget', clearBudget);
+    } else {
+      showEmptyCard('⌕', 'No matching upgrades', 'None of the available upgrades match your current slot filter, search, or hidden items.', 'Reset filters', resetFilters);
+    }
+  }
+
+  const unit = plan ? (filtered.length === 1 ? 'planned item' : 'planned items') : filtered.length === 1 ? 'upgrade' : 'upgrades';
+  get('count').textContent = `${filtered.length} ${unit} · ${listings.length} auctions scanned`;
+  get('sort').textContent = state.sortKey === 'value' ? 'Best value' : 'Top gain';
   get('sort').setAttribute('aria-label', `Toggle sorting, currently ${get('sort').textContent}`);
 }
 
@@ -184,12 +325,49 @@ function setView(view, listing) {
 }
 
 for (const tab of tabs) tab.addEventListener('click', () => setView(tab.dataset.view));
+get('profile').addEventListener('change', () => {
+  showToast(`Switched profile to ${get('profile').selectedOptions[0].textContent}`);
+  renderStatus();
+});
 get('sort').addEventListener('click', () => {
-  state.byValue = !state.byValue;
+  state.sortKey = state.sortKey === 'value' ? 'gain' : 'value';
+  state.sortAsc = false;
   renderRows();
+});
+for (const btn of sortHeaders) {
+  btn.addEventListener('click', () => {
+    const key = btn.dataset.sort;
+    if (state.sortKey === key) {
+      state.sortAsc = !state.sortAsc;
+    } else {
+      state.sortKey = key;
+      state.sortAsc = key === 'price' || key === 'name' || key === 'slot';
+    }
+    renderRows();
+  });
+}
+get('slot-filter').addEventListener('change', event => {
+  state.slotFilter = event.target.value;
+  renderRows();
+});
+get('item-search').addEventListener('input', event => {
+  state.search = event.target.value.trim().toLowerCase();
+  renderRows();
+});
+get('search-clear').addEventListener('click', () => {
+  get('item-search').value = '';
+  state.search = '';
+  renderRows();
+});
+get('restore-hidden').addEventListener('click', () => {
+  state.hidden.clear();
+  showToast('Restored hidden items');
+  renderRows();
+  renderStatus();
 });
 const goldInput = get('budget-gold');
 const silverInput = get('budget-silver');
+get('budget-clear').addEventListener('click', clearBudget);
 for (const input of [goldInput, silverInput]) {
   input.addEventListener('beforeinput', event => {
     if (event.data && /[^0-9]/.test(event.data)) event.preventDefault();

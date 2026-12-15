@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Upgrade Finder | Auction House preview</title>
+<link rel="icon" type="image/png" href="icon.png">
 <link rel="stylesheet" href="style.css">
 <script src="market.js" defer></script>
 </head>
@@ -11,20 +12,61 @@
 <main class="stage">
   <div class="window">
     <header class="house">
-      <span class="crest" aria-hidden="true">⚖</span>
+      <img class="crest" src="icon.png" alt="" width="41" height="41">
       <h1 id="house-title">Upgrade Finder</h1>
       <span class="preview">INTERACTIVE PREVIEW</span>
     </header>
     <section id="finder" class="panel" aria-labelledby="house-title">
       <div class="controls">
-        <div class="control"><span>Profile</span><button type="button" id="profile" disabled title="Leveling profile for the sample character">Mage · Lv. 31</button></div>
-        <div class="control"><span>Sort by</span><button type="button" id="sort">Gain</button></div>
+        <div class="control">
+          <label for="profile">Profile</label>
+          <select id="profile" aria-label="Character profile">
+            <option value="auto">Auto (Mage · Lv. 31)</option>
+            <option value="arcane">Arcane Mage · Lv. 31</option>
+            <option value="fire">Fire Mage · Lv. 31</option>
+            <option value="frost">Frost Mage · Lv. 31</option>
+          </select>
+        </div>
+        <div class="control"><span>Sort by</span><button type="button" id="sort">Top gain</button></div>
         <div class="control budget-control" role="group" aria-labelledby="budget-label">
-          <span id="budget-label">Shopping budget</span>
-          <label><span class="coin" aria-hidden="true"></span><input id="budget-gold" aria-label="Shopping budget in gold" type="number" min="0" max="9999999" step="1" inputmode="numeric" placeholder="0"></label>
-          <label><span class="coin silver" aria-hidden="true"></span><input id="budget-silver" aria-label="Shopping budget in silver" type="number" min="0" max="99" step="1" inputmode="numeric" placeholder="0"></label>
+          <span id="budget-label">Budget</span>
+          <label><span class="coin" aria-hidden="true"></span><input id="budget-gold" aria-label="Budget in gold" type="number" min="0" max="9999999" step="1" inputmode="numeric" placeholder="0"></label>
+          <label><span class="coin silver" aria-hidden="true"></span><input id="budget-silver" aria-label="Budget in silver" type="number" min="0" max="99" step="1" inputmode="numeric" placeholder="0"></label>
+          <button type="button" id="budget-clear" class="subtle-btn" hidden title="Clear budget to browse all upgrades">Clear</button>
         </div>
         <button type="button" id="scan" class="primary">Scan market</button>
+      </div>
+      <div class="filters">
+        <div class="control">
+          <label for="slot-filter">Slot</label>
+          <select id="slot-filter" aria-label="Filter by equipment slot">
+            <option value="all">All slots</option>
+            <option value="weapons">Weapons</option>
+            <option value="armor">Armor</option>
+            <option value="jewelry">Jewelry &amp; Trinkets</option>
+            <optgroup label="Individual slots">
+              <option value="Head">Head</option>
+              <option value="Neck">Neck</option>
+              <option value="Shoulders">Shoulders</option>
+              <option value="Back">Back</option>
+              <option value="Chest">Chest</option>
+              <option value="Wrists">Wrists</option>
+              <option value="Hands">Hands</option>
+              <option value="Waist">Waist</option>
+              <option value="Legs">Legs</option>
+              <option value="Feet">Feet</option>
+              <option value="rings">Rings</option>
+              <option value="trinkets">Trinkets</option>
+              <option value="Main hand">Main hand</option>
+              <option value="Off hand">Off hand</option>
+            </optgroup>
+          </select>
+        </div>
+        <div class="control search-control">
+          <input type="search" id="item-search" aria-label="Filter by item name" placeholder="Filter by item name…">
+          <button type="button" id="search-clear" class="icon-btn" hidden aria-label="Clear search" title="Clear search">×</button>
+        </div>
+        <button type="button" id="restore-hidden" class="subtle-btn restore-btn" hidden></button>
       </div>
       <div id="status" class="status">
         <span id="stage" role="status"></span><span id="detail"></span>
@@ -32,9 +74,26 @@
       </div>
       <p id="plan-summary" class="plan-summary" role="status" hidden></p>
       <div class="results" id="results" role="region" aria-label="Upgrade results" tabindex="0">
-        <table><thead><tr><th scope="col">Item</th><th scope="col">Replaces</th><th scope="col">Gain (EP)</th><th scope="col">Upgrade</th><th scope="col">Buyout</th></tr></thead><tbody id="rows"></tbody></table>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col"><button type="button" class="sort-header" data-sort="name">Item<span class="sort-arrow" aria-hidden="true"></span></button></th>
+              <th scope="col"><button type="button" class="sort-header" data-sort="slot">Replaces<span class="sort-arrow" aria-hidden="true"></span></button></th>
+              <th scope="col"><button type="button" class="sort-header align-right" data-sort="gain">Score<span class="sort-arrow" aria-hidden="true"></span></button></th>
+              <th scope="col"><button type="button" class="sort-header align-right" data-sort="percent">Upgrade<span class="sort-arrow" aria-hidden="true"></span></button></th>
+              <th scope="col"><button type="button" class="sort-header align-right" data-sort="price">Buyout<span class="sort-arrow" aria-hidden="true"></span></button></th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div id="empty-card" class="empty-card" hidden>
+          <div class="empty-emblem" id="empty-emblem" aria-hidden="true">✦</div>
+          <h3 id="empty-title"></h3>
+          <p id="empty-body"></p>
+          <button type="button" id="empty-action" class="primary" hidden></button>
+        </div>
       </div>
-      <footer class="results-footer"><span id="count" role="status"></span></footer>
+      <footer class="results-footer"><span id="toast" class="toast" role="status" aria-live="polite"></span><span id="count" role="status"></span></footer>
     </section>
     <section id="native" class="panel native" hidden aria-labelledby="native-title">
       <div class="heading"><h2 id="native-title">Buy</h2></div>

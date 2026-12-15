@@ -28,9 +28,15 @@ check("two-handed swap pays for both hands",not UF.compare("INVTYPE_2HWEAPON",14
 check("untrained offhand blocked",not UF.compare("INVTYPE_WEAPONOFFHAND",15,worn,false))
 worn[16].loc = "INVTYPE_2HWEAPON"
 check("offhand blocked with two-handed main",not UF.compare("INVTYPE_SHIELD",10,worn))
-local cheap,big={gain=3,price=100,link="a"},{gain=10,price=1000,link="b"}
+local cheap,big={gain=3,price=100,link="a",name="Zeta",slot=10,percent=50},{gain=10,price=1000,link="b",name="Alpha",slot=1,percent=20}
 check("value and absolute gain rankings",UF.shortlist({cheap,big},true)[1]==cheap and
     UF.shortlist({cheap,big},false)[1]==big)
+check("column sorting supports price, percent, name, and slot",
+    UF.shortlist({big,cheap},"price",true)[1]==cheap and
+    UF.shortlist({big,cheap},"price",false)[1]==big and
+    UF.shortlist({big,cheap},"percent",false)[1]==cheap and
+    UF.shortlist({cheap,big},"name",true)[1]==big and
+    UF.shortlist({cheap,big},"slot",true)[1]==big)
 
 local now, queue, requests, auctions, requestError = 0,{},0,{},false
 local ready = true
@@ -81,7 +87,7 @@ C_Item.GetItemStats=function() return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=19.3} en
 C_TooltipInfo.GetHyperlink=function() return {lines={{rightText="Speed 1.80"}}} end
 check("mage wand scores ranged DPS without phantom speed bonus",
     math.abs(UF.levelScore("wand","INVTYPE_RANGEDRIGHT",mage)[18]-19.3*mage.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED)<1e-5)
-check("statless melee staff earns zero caster EP",
+check("statless melee staff earns zero caster score",
     UF.levelScore("staff","INVTYPE_2HWEAPON",mage)[16]==0)
 
 -- Leveling model, usability, rating conversion, tooltip, and weapon rules.
@@ -283,7 +289,7 @@ fire("REPLICATE_ITEM_LIST_UPDATE")
 check("snapshot supersedes preview",not UF.preview)
 check("late scan completes with exact variants and lowest buyouts",#UF.rows==2 and UF.db.cache.prices["suffix-A"]==100 and not UF.busy)
 check("scan elapsed includes the server wait and starts the cooldown at receipt",
-    UF.activity()=="2 upgrades found in 52.0s" and UF.scanCooldown()==900)
+    UF.activity()=="Found 2 upgrades in 52.0s" and UF.scanCooldown()==900)
 local function shoppingList(copper)
     UF.shoppingPlan(copper)
     advance(0)
@@ -349,7 +355,7 @@ end
 fire("REPLICATE_ITEM_LIST_UPDATE")
 do
     local message,tone,started,done,total=UF.activity()
-    check("active scan reports actual row progress",message=="Scanning auctions" and tone=="work" and
+    check("active scan reports actual row progress",message=="Scanning the Auction House…" and tone=="work" and
         started and done>0 and done<total and total==20001)
 end
 for _=1,80 do fire("REPLICATE_ITEM_LIST_UPDATE") end
@@ -528,7 +534,7 @@ UF.scan()
 local requestCount=requests
 fire("REPLICATE_ITEM_LIST_UPDATE")
 advance(.2)
-check("pending rows switch to detail wait",UF.activity():find("Waiting for details") and select(2,UF.activity())=="wait")
+check("pending rows switch to detail wait",UF.activity():find("Loading details") and select(2,UF.activity())=="wait")
 fire("REPLICATE_ITEM_LIST_UPDATE")
 advance(2)
 check("only incomplete rows are retried; one data request per ID per pass",
@@ -829,7 +835,7 @@ do
         not UF.busy and UF.db.cache.settled and UF.db.cache.missing==3 and UF.db.cache.prices.band1 and
         logged("Snapshot read settled","unavailable=3") and logged("Snapshot saved","unavailable=3"))
     check("settled scans report unavailable auctions",
-        UF.activity():find("3 auctions unavailable",1,true) and select(2,UF.activity())=="warning")
+        UF.activity():find("3 auctions couldn't load",1,true) and select(2,UF.activity())=="warning")
     before = stuckReads
     advance(120)
     fire("AUCTION_HOUSE_CLOSED")
@@ -906,7 +912,7 @@ local function widget()
         IsVisible=function(self) return self.shown end,
         Show=function(self) self:SetShown(true) end,
         Hide=function(self) self:SetShown(false) end,
-        Click=function(self) scripts[self].OnClick(self) end,
+        Click=function(self, mouseButton) scripts[self].OnClick(self, mouseButton) end,
         CreateFontString=widget,
         CreateTexture=widget,
     }
@@ -973,7 +979,7 @@ check("gear changes in Buy update comparisons before returning",updated~=origina
 UF.db.gold=1
 UF.draw()
 local pendingPlan=UF.shoppingPlan(10000)
-check("plan calculation shows activity",UF.activity()=="Calculating shopping plan")
+check("plan calculation shows activity",UF.activity()=="Building your shopping plan…")
 SlashCmdList.UPGRADEFINDER("")
 SlashCmdList.UPGRADEFINDER("")
 check("switching tabs leaves an in-progress plan intact",
@@ -981,7 +987,7 @@ check("switching tabs leaves an in-progress plan intact",
 advance(0)
 local renderedPlan
 for text in pairs(texts) do
-    if text:find("Buyout coins 1100",1,true) and text:find("coins 8900 left",1,true) then renderedPlan=true end
+    if text:find("Total coins 1100",1,true) and text:find("coins 8900 left",1,true) then renderedPlan=true end
 end
 check("Forever currency API renders spent and remaining shopping budget",renderedPlan)
 local readyPlan=UF.shoppingPlan(10000)
@@ -1006,7 +1012,7 @@ do
     UF.rank()
     debugprofilestop=clock
     check("comparison shows stage, formatted counts, percentage and timer",
-        texts["Evaluating Mage gear"] and texts["50 / 1,101    4%    0.0s"])
+        texts["Scoring gear for Mage…"] and texts["50 / 1,101    4%    0.0s"])
     advance(0)
     advance(910)
     UF.scan()
@@ -1014,9 +1020,9 @@ do
     for frame,handlers in pairs(scripts) do
         if handlers.OnUpdate then handlers.OnUpdate(frame,.1) end
     end
-    check("status ticks during server wait",texts["2.0s"] and texts["Waiting for auction prices…"])
+    check("status ticks during server wait",texts["2.0s"] and texts["Waiting for the Auction House to respond…"])
     UF.cancel()
-    check("cancelling clears active progress",texts["Scan cancelled. Previous results preserved."] and select(3,UF.activity())==nil)
+    check("cancelling clears active progress",texts["Scan cancelled — still showing your previous results."] and select(3,UF.activity())==nil)
     local profileButton
     for button,handlers in pairs(scripts) do
         local caption = rawget(button,"text")
@@ -1026,14 +1032,108 @@ do
         end
     end
     assert(profileButton, "missing profile button")
+    local function findMenuButton(labelText)
+        for btn,handlers in pairs(scripts) do
+            if handlers.OnClick and rawget(btn,"text") and type(rawget(btn,"text"))=="table"
+                and rawget(rawget(btn,"text"),"text")==labelText and btn:IsShown() then
+                return btn
+            end
+        end
+    end
     profileButton:Click()
-    check("clicking Profile cycles Mage into manual school override",
-        UF.db.profile=="Arcane Mage" and UF.db.manualProfile==true and UF.profileLabel=="Arcane Mage")
+    check("clicking Profile opens the profile dropdown", frames.UpgradeFinderPopupMenu and frames.UpgradeFinderPopupMenu:IsShown())
+    local arcaneItem = findMenuButton("Arcane Mage")
+    assert(arcaneItem, "missing Arcane Mage dropdown item")
+    arcaneItem:Click()
+    check("selecting a profile from dropdown enables manual override",
+        UF.db.profile=="Arcane Mage" and UF.db.manualProfile==true and UF.profileLabel=="Arcane Mage" and
+        not frames.UpgradeFinderPopupMenu:IsShown())
     profileButton:Click()
-    profileButton:Click()
-    profileButton:Click()
-    check("cycling Profile back to Mage restores automatic mode",
+    local autoItem = findMenuButton("Auto (from talents)")
+    assert(autoItem, "missing Auto dropdown item")
+    autoItem:Click()
+    advance(0)
+    check("selecting Auto restores automatic profile tracking",
         UF.db.profile=="Mage" and not UF.db.manualProfile)
+
+    -- Test Budget Clear button
+    UF.db.gold = 2
+    UF.db.silver = 50
+    UF.draw()
+    local clearBudgetBtn
+    for btn,handlers in pairs(scripts) do
+        if handlers.OnClick and rawget(btn,"text") == "Clear" and btn:IsShown() then
+            clearBudgetBtn = btn
+            break
+        end
+    end
+    assert(clearBudgetBtn, "missing Clear budget button")
+    clearBudgetBtn:Click()
+    check("Clear budget button resets gold and silver and hides itself",
+        UF.db.gold==0 and UF.db.silver==0 and not clearBudgetBtn:IsShown())
+
+    -- Test Row Click Modifiers: Shift-click (chat link), Ctrl-click (Dressing Room), Right-click (Hide + Restore)
+    local linkedItem, previewedItem
+    local shiftDown, ctrlDown = false, false
+    IsShiftKeyDown = function() return shiftDown end
+    IsControlKeyDown = function() return ctrlDown end
+    ChatEdit_InsertLink = function(link) linkedItem = link end
+    DressUpItemLink = function(link) previewedItem = link end
+    local targetRow
+    for btn,handlers in pairs(scripts) do
+        if handlers.OnClick and rawget(btn,"data") then targetRow = btn break end
+    end
+    assert(targetRow, "missing result row for modifier test")
+    local targetLink = targetRow.data.link
+    shiftDown = true
+    targetRow:Click("LeftButton")
+    shiftDown = false
+    check("Shift-click links item in chat without closing finder", linkedItem==targetLink and UF.visible())
+    ctrlDown = true
+    targetRow:Click("LeftButton")
+    ctrlDown = false
+    check("Ctrl-click previews item in Dressing Room without closing finder", previewedItem==targetLink and UF.visible())
+    targetRow:Click("RightButton")
+    check("Right-click hides item and increments hidden count", UF.ignored[targetLink] and UF.ignoredCount==1)
+    local restoreBtn
+    for btn,handlers in pairs(scripts) do
+        local caption = rawget(btn,"text")
+        if handlers.OnClick and type(caption)=="string" and caption:find("Hidden (1)",1,true) then
+            restoreBtn = btn
+            break
+        end
+    end
+    assert(restoreBtn and restoreBtn:IsShown(), "missing Restore hidden button")
+    restoreBtn:Click()
+    check("Restore button brings back hidden items", UF.ignoredCount==0 and not UF.ignored[targetLink] and not restoreBtn:IsShown())
+
+    -- Test Slot Filter dropdown & Empty-State Card
+    local slotBtn
+    for btn,handlers in pairs(scripts) do
+        local caption = rawget(btn,"text")
+        if handlers.OnClick and type(caption)=="string" and caption:find("Slot:",1,true) then
+            slotBtn = btn
+            break
+        end
+    end
+    assert(slotBtn, "missing Slot filter button")
+    slotBtn:Click()
+    local weaponsItem = findMenuButton("Weapons")
+    assert(weaponsItem, "missing Weapons slot filter item")
+    weaponsItem:Click()
+    check("filtering to a slot with no upgrades shows the empty-state card",
+        frames.UpgradeFinderEmptyState and frames.UpgradeFinderEmptyState:IsShown() and slotBtn.text=="Slot: Weapons")
+    local resetBtn
+    for btn,handlers in pairs(scripts) do
+        if handlers.OnClick and rawget(btn,"text") == "Reset filters" and btn:IsShown() then
+            resetBtn = btn
+            break
+        end
+    end
+    assert(resetBtn, "missing Reset filters CTA button")
+    resetBtn:Click()
+    check("Reset filters CTA restores all slots and hides empty-state card",
+        not frames.UpgradeFinderEmptyState:IsShown() and slotBtn.text=="Slot: All slots")
 end
 fire("AUCTION_HOUSE_CLOSED")
 SlashCmdList.UPGRADEFINDER(" log ")
