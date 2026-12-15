@@ -298,7 +298,7 @@ local function hasRawStat(raw, rule)
 end
 
 local function readLine(stats, raw, text)
-    if not isActiveStatLine(text) then return end
+    if not isActiveStatLine(text) or not text:find("%d") then return end
     for _, rule in ipairs(patterns) do
         if stats[rule.key] == nil and not hasRawStat(raw, rule) then
             local value = text:match(rule.pattern)
@@ -318,7 +318,7 @@ end
 -- damage. Resolve the tooltip breakdown for all classes so off-school bonuses
 -- never leak into generic spell damage and universal bonuses never count twice.
 local function readSpellLine(stats, text)
-    if not isActiveStatLine(text) then return end
+    if not isActiveStatLine(text) or not text:find("[Ss]pell") then return end
     local school, amount = text:match("Increases damage done by (%a+) spells and effects by up to (%d+)")
     if not school then
         amount, school = text:match("%+(%d+) (%a+) Spell Damage")
@@ -351,7 +351,9 @@ local function readSpellLine(stats, text)
     end
 end
 
-local function readTooltip(link, stats, raw)
+local speedPattern = escape(_G.ITEM_MOD_CR_SPEED_SHORT or "Speed") .. "%s+(%d+[.,]?%d*)"
+
+local function readTooltip(link, stats, raw, isWeapon)
     local tooltip = C_TooltipInfo.GetHyperlink(link)
     if not tooltip or not tooltip.lines or #tooltip.lines == 0 then return false end
     for _, line in ipairs(tooltip.lines) do
@@ -359,10 +361,14 @@ local function readTooltip(link, stats, raw)
         if issecretvalue and (issecretvalue(left) or issecretvalue(right)) then return false end
         -- Set piece counts introduce conditional bonuses below this line.
         if left and left:find("%(%d+/%d+%)") then break end
-        readLine(stats, raw, left)
-        readLine(stats, raw, right)
-        readSpellLine(stats, left)
-        readSpellLine(stats, right)
+        if left then
+            readLine(stats, raw, left)
+            readSpellLine(stats, left)
+        end
+        if isWeapon and right and stats[speed] == nil then
+            local value = right:match(speedPattern)
+            if value then stats[speed] = tonumber((value:gsub(",", "."))) end
+        end
     end
     if stats.hasSchool or stats.generalPower then
         stats.ITEM_MOD_SPELL_DAMAGE_DONE_SHORT = nil
@@ -411,7 +417,8 @@ function UF.levelScore(link, loc, model)
             stats[key] = value
         end
     end
-    if not readTooltip(link, stats, raw) then return end
+    local slots = weaponSlots[loc]
+    if not readTooltip(link, stats, raw, slots ~= nil) then return end
 
     local base = 0
     for key, value in pairs(stats) do
@@ -421,7 +428,6 @@ function UF.levelScore(link, loc, model)
     end
     base = roundScore(base)
 
-    local slots = weaponSlots[loc]
     if not slots then return base end
     if not stats[dps] or not stats[speed] then return end
     local scored = {}

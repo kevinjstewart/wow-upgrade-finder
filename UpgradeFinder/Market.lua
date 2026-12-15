@@ -283,7 +283,7 @@ function UF.shoppingPlan(budget)
     local function resume()
         if plan ~= current or not visit then return end
         current.slices = current.slices+1
-        deadline, calls = clock and clock()+4, 0
+        deadline, calls = clock and clock()+2, 0
         local ok, rows, spent, gain = coroutine.resume(worker)
         if not ok then
             current.ready = true
@@ -452,7 +452,7 @@ function UF.rank(reason, level, parent, scanStarted)
         end
         stage = "score items"
         -- The frame deadline limits each batch. Without a clock, take 50.
-        local deadline = debugprofilestop and debugprofilestop() + 4
+        local deadline = debugprofilestop and debugprofilestop() + 2
         local last = deadline and #todo or math.min(cursor+49, #todo)
         while cursor <= last do
             link = todo[cursor]
@@ -675,14 +675,14 @@ local function collect(current, stamp, total)
     local function step()
         local limit = retryRows and #retryRows or total
         current.stage = "read auctions"
-        local deadline = debugprofilestop and debugprofilestop()+4
-        local stop = math.min(cursor+(deadline and 2000 or 500),limit)
+        local deadline = debugprofilestop and debugprofilestop()+2
+        local stop = math.min(cursor+(deadline and 1000 or 500),limit)
         while cursor < stop do
             rowIndex = retryRows and retryRows[cursor+1] or cursor
             local result = readRow(rowIndex)
             counts[result] = (counts[result] or 0)+1
             cursor = cursor+1
-            if deadline and cursor%32 == 0 and debugprofilestop() >= deadline then break end
+            if deadline and cursor%16 == 0 and debugprofilestop() >= deadline then break end
         end
         rowIndex = nil
         current.read = cursor

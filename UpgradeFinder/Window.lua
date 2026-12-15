@@ -420,11 +420,19 @@ local function grouped(n)
     return grouped(math.floor(n/1000)) .. (",%03d"):format(n%1000)
 end
 
+local lastActivityMsg, lastActivityTone, lastDetailText
 local function drawActivity()
     local message, tone, started, done, total = UF.activity()
     local color = colors[tone]
-    summary:SetText(message)
-    summary:SetTextColor(unpack(color))
+    if message ~= lastActivityMsg then
+        lastActivityMsg = message
+        summary:SetText(message)
+    end
+    if tone ~= lastActivityTone then
+        lastActivityTone = tone
+        summary:SetTextColor(unpack(color))
+        fill:SetColorTexture(color[1],color[2],color[3],1)
+    end
     track:SetShown(started ~= nil)
     if started then
         local elapsed = GetTime()-started
@@ -436,14 +444,21 @@ local function drawActivity()
         else
             offset = (1-fraction) * (.5-.5*math.cos(elapsed*3))
         end
-        detail:SetText(prefix .. ("%.1fs"):format(elapsed))
-        fill:SetColorTexture(color[1],color[2],color[3],1)
+        local nextDetail = prefix .. ("%.1fs"):format(elapsed)
+        if nextDetail ~= lastDetailText then
+            lastDetailText = nextDetail
+            detail:SetText(nextDetail)
+        end
         fill:SetPoint("LEFT",track,"LEFT",width*offset,0)
         fill:SetWidth(math.max(1,width*fraction))
         fill:SetShown(fraction > 0)
     else
         local wait = UF.scanCooldown()
-        detail:SetText(wait > 0 and ("Fresh scan in %dm %02ds"):format(math.floor(wait/60),wait%60) or "")
+        local nextDetail = wait > 0 and ("Fresh scan in %dm %02ds"):format(math.floor(wait/60),wait%60) or ""
+        if nextDetail ~= lastDetailText then
+            lastDetailText = nextDetail
+            detail:SetText(nextDetail)
+        end
     end
 end
 
@@ -542,6 +557,7 @@ local function render(action, work, context)
             action,#results,math.floor(scrollbar:GetValue()),trace)
     end
     displayFailed = true
+    lastActivityMsg, lastActivityTone, lastDetailText = nil, nil, nil
     track:Hide()
     detail:SetText("")
     summary:SetTextColor(unpack(colors.error))
@@ -957,7 +973,7 @@ local function create(ah)
         if elapsed >= 30 then
             elapsed, tick = 0, 0
             UF.draw()
-        elseif not displayFailed and tick >= (track:IsShown() and .05 or 1) then
+        elseif not displayFailed and tick >= (track:IsShown() and .1 or 1) then
             tick = 0
             render("status",drawActivity)
         end
