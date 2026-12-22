@@ -58,7 +58,15 @@ local function advance(seconds)
 end
 local event
 CreateFrame=function() return {RegisterEvent=function() end,SetScript=function(_,_,fn) event=fn end} end
+-- Live listings for the Buy tab, and the client's own purchase call.
+local listings = {}
+hooksecurefunc=function(owner,name,hook)
+    local original = owner[name]
+    owner[name]=function(...) original(...) hook(...) end
+end
 C_AuctionHouse={
+    PlaceBid=function() end,
+    GetAuctionInfoByID=function(id) return listings[id] end,
     IsThrottledMessageSystemReady=function() return ready end,
     ReplicateItems=function() requests=requests+1 if requestError then error("server offline") end end,
     GetNumReplicateItems=function() return #auctions end,
@@ -1297,6 +1305,191 @@ do
     resetBtn:Click()
     check("Reset filters CTA restores all slots and hides empty-state card",
         not frames.UpgradeFinderEmptyState:IsShown() and slotBtn.text=="Slot: All slots")
+end
+
+-- Buying from the finder, and weapon setups, on a level 30 Protection warrior.
+do
+    local api = {C_Item.GetItemInfoInstant,C_Item.GetItemInfo,C_Item.GetItemStats,C_TooltipInfo.GetHyperlink,
+        GetInventoryItemLink,C_ClassTalents,UF.db.cache}
+    local load = C_Item.RequestLoadItemDataByID
+    C_Item.RequestLoadItemDataByID=function() end
+    local gearInfo = {
+        [901]={loc="INVTYPE_HEAD",str=2}, [902]={loc="INVTYPE_HEAD",str=20}, [903]={loc="INVTYPE_HEAD",str=12},
+        [904]={loc="INVTYPE_WAIST",str=10}, [905]={loc="INVTYPE_FINGER",str=6},
+        [906]={loc="INVTYPE_2HWEAPON",str=30,dps=40,sub=8}, [907]={loc="INVTYPE_WEAPON",str=5,dps=20,sub=7},
+        [908]={loc="INVTYPE_SHIELD",str=4,class=4,sub=6}, [909]={loc="INVTYPE_HEAD",str=30},
+        [910]={loc="INVTYPE_2HWEAPON",str=1,dps=10,sub=8},
+    }
+    local function link(id) return "item:" .. id end
+    local function infoFor(ref) return gearInfo[tonumber(ref) or tonumber(ref:match("item:(%d+)"))],tonumber(tostring(ref):match("(%d+)")) end
+    C_Item.GetItemInfoInstant=function(ref)
+        local g,id = infoFor(ref)
+        return id,nil,nil,g.loc,nil,g.class or g.dps and 2 or 4,g.sub or 1
+    end
+    C_Item.GetItemInfo=function(ref)
+        local g,id = infoFor(ref)
+        return "Item " .. id,ref,2,30,20,nil,nil,1,g.loc,1
+    end
+    C_Item.GetItemStats=function(ref)
+        local g = infoFor(ref)
+        return {ITEM_MOD_STRENGTH_SHORT=g.str,ITEM_MOD_DAMAGE_PER_SECOND_SHORT=g.dps}
+    end
+    C_TooltipInfo.GetHyperlink=function() return {lines={{leftText="Item",rightText="Speed 2.00"}}} end
+    local wornGear = {[1]=link(901)}
+    GetInventoryItemLink=function(_,slot) return wornGear[slot] end
+    C_ClassTalents=nil
+    class,playerLevel = "WARRIOR",30
+    UF.db.profile,UF.db.manualProfile = "Protection",true
+    UF.db.cache={at=time(),total=9,missing=0,secondPrices={[link(905)]=5000},prices={
+        [link(902)]=60000,[link(903)]=1000,[link(904)]=30050,[link(905)]=4000,[link(906)]=9000,
+        [link(907)]=8000,[link(908)]=7000,[link(909)]=900000}}
+    local function rerank() UF.rank("test") advance(0) UF.draw() advance(0) end
+    local function rowFor(id)
+        for _,row in ipairs(UF.rows) do if row.link==link(id) then return row end end
+    end
+    local function plan()
+        local copper = UF.budget()
+        UF.shoppingPlan(copper) advance(0)
+        return UF.shoppingPlan(copper)
+    end
+    local function has(rows,id)
+        for _,row in ipairs(rows) do if row.link==link(id) then return row end end
+    end
+    if not UF.visible() then SlashCmdList.UPGRADEFINDER("") end
+    UF.setBudget(0)
+    rerank()
+
+    check("Protection hides two-handers and shows one-handers and shields",
+        not rowFor(906) and rowFor(907) and rowFor(907).slot==16 and rowFor(908))
+    UF.setWeaponStyle("2h") advance(0)
+    check("two-handed setup hides one-handers and shields",rowFor(906) and not rowFor(907) and not rowFor(908))
+    UF.setWeaponStyle("any") advance(0)
+    check("any setup shows every usable weapon",rowFor(906) and rowFor(907) and rowFor(908))
+    UF.db.profile="Arms/Fury"
+    check("each profile keeps its own weapon setup",UF.weaponStyle()=="any" and select(2,UF.weaponStyle()))
+    UF.db.profile="Protection"
+    wornGear[16]=link(910)
+    rerank()
+    check("a worn two-hander blocks shields in the any setup",not rowFor(908))
+    UF.setWeaponStyle(nil) advance(0)
+    check("a worn two-hander outside the setup counts as empty and allows shields",
+        rowFor(908) and rowFor(907) and rowFor(907).old==link(910) and not rowFor(907).percent)
+    wornGear[16]=nil
+
+    -- The plan is 6g + 3g 0s 50c out of 10g.
+    UF.setBudget(100000)
+    rerank()
+    local function open(id)
+        for button,handlers in pairs(scripts) do
+            local data = handlers.OnClick and rawget(button,"data")
+            if data then
+                local real = button.data
+                button.data = rowFor(id)
+                button:Click("LeftButton")
+                button.data = real
+                return
+            end
+        end
+        error("no row button")
+    end
+    local clickTab
+    for button,handlers in pairs(scripts) do
+        if rawget(button,"text")=="Upgrade Finder" and handlers.OnClick then clickTab=button end
+    end
+    assert(clickTab,"missing finder tab")
+    local function bid(id,auction,price,buyout)
+        listings[auction]={auctionID=auction,itemKey={itemID=id},itemLink=link(id),buyoutAmount=buyout}
+        C_AuctionHouse.PlaceBid(auction,price)
+    end
+    local before = rowFor(909).gain
+    open(902)
+    check("opening an item leaves the finder",not UF.visible())
+    bid(902,1,40000,60000)
+    fire("AUCTION_HOUSE_PURCHASE_COMPLETED",1)
+    advance(0)
+    check("a plain bid changes nothing",#UF.db.bought==0 and UF.budget()==100000 and not UF.visible())
+    bid(904,2,30050,30050)
+    fire("AUCTION_HOUSE_PURCHASE_COMPLETED",2)
+    check("buying something else on the Buy tab is not tracked",#UF.db.bought==0)
+    bid(902,3,60000,60000)
+    fire("AUCTION_HOUSE_PURCHASE_COMPLETED",77)
+    advance(0)
+    check("an unconfirmed buyout changes nothing",#UF.db.bought==0 and UF.budget()==100000 and rowFor(902))
+    fire("AUCTION_HOUSE_PURCHASE_COMPLETED",3)
+    advance(0) UF.draw() advance(0) UF.draw()
+    check("a confirmed buyout returns to the finder and lowers the budget",
+        UF.visible() and #UF.db.bought==1 and UF.budget()==40000)
+    check("the bought item replaces worn gear in every comparison",
+        not rowFor(902) and not rowFor(903) and rowFor(909).old==link(902) and rowFor(909).gain<before)
+    local said
+    for text in pairs(texts) do if text:find("^Bought Item 902 for coins 60000%. Next in plan: Item") then said=true end end
+    check("the status line names the purchase and the next planned item",said and texts["Bought (1)"])
+    fire("AUCTION_HOUSE_PURCHASE_COMPLETED",3)
+    check("a repeated confirmation counts once",#UF.db.bought==1)
+
+    fire("AUCTION_HOUSE_CLOSED")
+    fire("AUCTION_HOUSE_SHOW")
+    clickTab:Click()
+    advance(0)
+    check("the Auction House reopens cleanly with bought items",clickTab:IsShown() and UF.visible())
+    check("bought items are remembered on the next visit",#UF.db.bought==1 and not rowFor(903))
+    wornGear[1]="item:902:55::::::1234567:30"
+    fire("PLAYER_EQUIPMENT_CHANGED",1)
+    advance(0)
+    check("equipping it, even enchanted, hands over to the real gear",#UF.db.bought==0 and rowFor(909).old==wornGear[1])
+
+    -- Two copies of a ring: buying one leaves the second listing.
+    local function buy(id,auction,price)
+        open(id)
+        bid(id,auction,price,price)
+        fire("AUCTION_HOUSE_PURCHASE_COMPLETED",auction)
+        advance(0) UF.draw() advance(0) UF.draw()
+    end
+    buy(905,4,4000)
+    check("a second copy stays available at its own price",rowFor(905) and rowFor(905).price==5000)
+    buy(905,5,5000)
+    check("both copies fill both ring slots",not rowFor(905) and #UF.db.bought==2)
+    wornGear[11]=link(905)
+    fire("PLAYER_EQUIPMENT_CHANGED",11) advance(0)
+    check("equipping one copy leaves the other waiting",#UF.db.bought==1)
+    wornGear[12]=link(905)
+    fire("PLAYER_EQUIPMENT_CHANGED",12) advance(0)
+    check("equipping the second copy clears it",#UF.db.bought==0)
+
+    -- 3g 0s 50c left for a belt that costs exactly that much.
+    UF.db.cache.prices[link(907)],UF.db.cache.prices[link(908)] = nil,nil
+    UF.setBudget(30050)
+    rerank()
+    check("leftover copper still pays for an exact match",has(plan(),904))
+    buy(904,6,30050)
+    check("spending the whole budget keeps the plan open",UF.budget()==0 and UF.db.spentOut and texts["Budget spent"])
+    UF.removeBought(UF.db.bought[1]) advance(0)
+    check("removing a bought item compares against worn gear again",#UF.db.bought==0)
+
+    -- A shield can't be worn beside a two-hander, but is free to later plans.
+    UF.db.cache.prices[link(907)],UF.db.cache.prices[link(908)] = 8000,7000
+    gearInfo[907].dps = 60
+    wornGear[16]=link(906)
+    UF.db.weaponStyles={Protection="any"}
+    UF.db.bought={{link=link(908),name="Item 908",price=7000,worn=0,at=time()}}
+    UF.setBudget(8000)
+    -- A new level discards remembered scores.
+    playerLevel=31
+    fire("PLAYER_LEVEL_UP",31) advance(0)
+    local rows,cost = plan()
+    check("a bought shield joins the plan for free once a one-hander fits",
+        has(rows,907) and has(rows,908) and has(rows,908).owned and cost==8000)
+    UF.draw()
+    check("the plan marks it as bought",texts["Bought"])
+
+    UF.db.bought,UF.db.weaponStyles = {},nil
+    UF.setBudget(0)
+    C_Item.GetItemInfoInstant,C_Item.GetItemInfo,C_Item.GetItemStats,C_TooltipInfo.GetHyperlink,
+        GetInventoryItemLink,C_ClassTalents,UF.db.cache = unpack(api,1,7)
+    C_Item.RequestLoadItemDataByID=load
+    class,playerLevel = "MAGE",31
+    UF.db.profile,UF.db.manualProfile = "Mage",nil
+    rerank()
 end
 fire("AUCTION_HOUSE_CLOSED")
 SlashCmdList.UPGRADEFINDER(" log ")

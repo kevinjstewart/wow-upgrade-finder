@@ -223,7 +223,7 @@ local function appendRows(rows, first, second, gear)
             end
             local price = opt.price
             if opt == second and first.buy == item then price = item.secondPrice end
-            local row = {link=item.link,name=item.name,icon=item.icon,price=price,slot=slot,
+            local row = {link=item.link,name=item.name,icon=item.icon,price=price,slot=slot,owned=item.owned,
                 gain=opt.points-baseline,old=worn and worn.link,off=off}
             rows[#rows+1] = row
             added[#added+1] = row

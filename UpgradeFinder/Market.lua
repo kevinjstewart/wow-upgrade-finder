@@ -236,6 +236,78 @@ local function scoreOf(link, loc, model)
     return points
 end
 
+-- Tanks need a shield. Other profiles compare every setup unless the player
+-- picks one, and each profile remembers its own choice.
+function UF.weaponStyle()
+    local chosen = db.weaponStyles and db.weaponStyles[db.profile]
+    if chosen then return chosen, false end
+    return db.profile == "Protection" and "shield" or "any", true
+end
+
+function UF.setWeaponStyle(style)
+    if not db.profile then return end
+    db.weaponStyles = db.weaponStyles or {}
+    db.weaponStyles[db.profile] = style
+    UF.rank("weapon choice changed")
+end
+
+function UF.budget()
+    return db.gold*10000 + (db.silver or 0)*100 + (db.copper or 0)
+end
+
+function UF.setBudget(copper)
+    db.gold, db.silver, db.copper = math.floor(copper/10000),math.floor(copper/100)%100,copper%100
+    db.spentOut = nil
+end
+
+-- Two links describe the same item if they share its ID, suffix and bonuses.
+-- Enchants, instance IDs and the viewer's level also appear in links.
+local function variantKey(link)
+    local body = link:match("item:([%-%d:]+)")
+    if not body then return link end
+    local fields = {}
+    for field in (body .. ":"):gmatch("([^:]*):") do fields[#fields+1] = field end
+    local key = {fields[1],fields[7] ~= "0" and fields[7] or ""}
+    local bonuses = {}
+    for i = 14,13+(tonumber(fields[13]) or 0) do bonuses[#bonuses+1] = fields[i] end
+    table.sort(bonuses)
+    return table.concat(key,":") .. ":" .. table.concat(bonuses,":")
+end
+
+local function wornCopies(key)
+    local count = 0
+    for slot = 1,18 do
+        local link = GetInventoryItemLink("player",slot)
+        if link and variantKey(link) == key then count = count+1 end
+    end
+    return count
+end
+
+-- Bought items arrive by mail. They count as worn until they are equipped,
+-- when the character's real gear takes over.
+local function clearEquipped()
+    local waiting = {}
+    for _, bought in ipairs(db.bought) do
+        if wornCopies(variantKey(bought.link)) > bought.worn then
+            log(UF.currentContext(),"Bought item equipped","name=%s",tostring(bought.name))
+        else
+            waiting[#waiting+1] = bought
+        end
+    end
+    db.bought = waiting
+end
+
+function UF.removeBought(bought)
+    local waiting = {}
+    for _, entry in ipairs(db.bought) do
+        if bought and entry ~= bought then waiting[#waiting+1] = entry end
+    end
+    db.bought = waiting
+    log(UF.currentContext(),"Bought item removed","name=%s",bought and tostring(bought.name) or "all")
+    UF.rank("bought item removed")
+    UF.draw()
+end
+
 local function limitGroup(link)
     local unique, _, maximum, category = item.GetItemUniquenessByID(link)
     if category and category > 0 then return "category:" .. category, maximum or 1 end
@@ -286,11 +358,11 @@ end
 
 -- Score every slot the item could occupy in a final loadout. A shield or
 -- held item can enter the plan if a purchase also replaces a worn two-hander.
-local function eligibleScores(points, loc, canUseOffhand)
+local function eligibleScores(points, loc, canUseOffhand, style)
     local scores = {}
     for _,slot in ipairs(UF.slots[loc] or {}) do
         local offhandWeapon = slot == 17 and (loc == "INVTYPE_WEAPON" or loc == "INVTYPE_WEAPONOFFHAND")
-        if not offhandWeapon or canUseOffhand then
+        if (not offhandWeapon or canUseOffhand) and UF.weaponFits(style,loc,slot) then
             if type(points) == "table" then scores[slot] = points[slot] else scores[slot] = points end
         end
     end
@@ -309,8 +381,11 @@ function UF.shoppingPlan(budget)
     stopPlan("budget changed")
     local input = market
     local candidates = input.candidates
-    if UF.ignoredCount > 0 then
+    if UF.ignoredCount > 0 or #input.owned > 0 then
+        -- A bought item that can't be worn yet, such as a shield beside a
+        -- two-hander, is free to any plan that makes room for it.
         candidates = {}
+        for _, offer in ipairs(input.owned) do candidates[#candidates+1] = offer end
         for _, offer in ipairs(input.candidates) do
             if not UF.ignored[offer.link] then candidates[#candidates+1] = offer end
         end
@@ -352,7 +427,7 @@ function UF.shoppingPlan(budget)
     return current.rows,0,0,false
 end
 
-local function equipment(model, dual, playerLevel, ids)
+local function equipment(model, dual, playerLevel, ids, style)
     local gear, pending, count = {}, {}, 0
     for slot = 1,18 do
         local link = GetInventoryItemLink("player", slot)
@@ -370,10 +445,46 @@ local function equipment(model, dual, playerLevel, ids)
                 UF.levelingUsable(id,"INVTYPE_WEAPONOFFHAND",classID,subID,model,playerLevel,dual)
             local group, limit = limitGroup(link)
             gear[slot] = {link=link,group=group,limit=limit,loc=loc,points=points,
-                scores=eligibleScores(scores,loc,canUseOffhand)}
+                scores=eligibleScores(scores,loc,canUseOffhand,style)}
+            -- Worn weapons outside the chosen setup are due to be replaced.
+            -- They count as an empty slot and never block the other hand.
+            if points and not UF.weaponFits(style,loc,slot) then
+                gear[slot].points, gear[slot].loc = 0,nil
+            end
         end
     end
     return gear, count, table.concat(pending,",")
+end
+
+-- Wear the best combination of bought items on top of the equipped gear.
+-- Returns the bought items that had no place in it.
+local function wearBought(gear, offers)
+    if #offers == 0 then return offers end
+    local rows = UF.plan(offers,gear,1)
+    for _, row in ipairs(rows) do
+        if row.moved then
+            local moved = {}
+            for key, value in pairs(gear[row.moved.from]) do moved[key] = value end
+            moved.points = moved.scores[row.moved.to]
+            gear[row.moved.to] = moved
+        end
+    end
+    local placed, left = {}, {}
+    for _, row in ipairs(rows) do
+        for _, offer in ipairs(offers) do
+            if offer.link == row.link and not placed[offer] then
+                placed[offer] = true
+                gear[row.slot] = {link=offer.link,group=offer.group,limit=offer.limit,loc=offer.loc,
+                    points=offer.scores[row.slot],scores=offer.scores}
+                if offer.loc == "INVTYPE_2HWEAPON" then gear[17] = nil end
+                break
+            end
+        end
+    end
+    for _, offer in ipairs(offers) do
+        if not placed[offer] then left[#left+1] = offer end
+    end
+    return left
 end
 
 -- Re-evaluate saved prices against today's equipment. Defer uncached variants
@@ -421,7 +532,8 @@ function UF.rank(reason, level, parent, scanStarted)
     end
     UF.unresolved = 0
     log(context,"Comparison started","reason=%s prices=%s",reason,describePrices(cache))
-    local model, playerLevel, dual
+    local model, playerLevel, dual, style
+    local owned = {}
     local todo, rows, candidates = {}, {}, {}
     local cursor, pending, results = 1, {}, {}
     local skipped = 0
@@ -454,24 +566,56 @@ function UF.rank(reason, level, parent, scanStarted)
         described[link] = known
         return known
     end
+    local function makeOffer(link, known, price, secondPrice)
+        local scores = eligibleScores(known.points,known.loc,known.canUseOffhand,style)
+        if not next(scores) then return end
+        local group, limit = limitGroup(link)
+        return {link=link,name=known.name,icon=known.icon,loc=known.loc,scores=scores,
+            group=group,limit=limit,price=price,secondPrice=secondPrice}
+    end
+    local function addBought()
+        local offers, waiting = {}, {}
+        for _, bought in ipairs(db.bought) do
+            local known = describe(bought.link)
+            if not known then
+                local id, _, _, loc = item.GetItemInfoInstant(bought.link)
+                requestData(current.ids,id or tonumber(bought.link:match("item:(%d+)")))
+                for _, slot in ipairs(UF.slots[loc] or {}) do
+                    if UF.weaponFits(style,loc,slot) then waiting[slot] = true end
+                end
+            elseif not known.skip then
+                local offer = makeOffer(bought.link,known,0)
+                if offer then
+                    offer.owned = true
+                    offers[#offers+1] = offer
+                end
+            end
+        end
+        owned = wearBought(gear,offers)
+        -- Like worn gear with unread stats, an unread bought item holds back
+        -- comparisons for its slots until it loads.
+        for slot in pairs(waiting) do
+            local worn = gear[slot]
+            gear[slot] = {link=worn and worn.link,loc=worn and worn.loc}
+        end
+    end
     local function evaluate(link)
         local known, missing = describe(link)
         if not known then return false,missing end
         if known.skip then return true,known.skip end
         local id, name, icon, loc, points = known.id, known.name, known.icon, known.loc, known.points
-        local canUseOffhand = known.canUseOffhand
+        local price = cache.prices[link]
+        -- Its last known listing can sell while the comparison is running.
+        if not price then return true,"noGain" end
+        local offer = makeOffer(link,known,price,cache.secondPrices and cache.secondPrices[link])
+        if not offer then return true,"ineligible" end
+        local canUseOffhand = known.canUseOffhand and style ~= "shield"
         for _,slot in ipairs(UF.slots[loc]) do
             if gear[slot] and not gear[slot].points then return false,"equippedStats" end
         end
         if loc == "INVTYPE_2HWEAPON" and gear[17] and not gear[17].points then return false,"equippedStats" end
-        local group, limit = limitGroup(link)
-        local price = cache.prices[link]
-        local scores = eligibleScores(points,loc,canUseOffhand)
-        if next(scores) then
-            candidates[#candidates+1] = {link=link,name=name,icon=icon,loc=loc,scores=scores,
-                group=group,limit=limit,price=price,secondPrice=cache.secondPrices and cache.secondPrices[link]}
-        end
-        local gain, slot, percent = UF.compare(loc, points, gear, canUseOffhand, group, limit)
+        candidates[#candidates+1] = offer
+        local gain, slot, percent = UF.compare(loc, points, gear, canUseOffhand, offer.group, offer.limit)
         if gain then
             -- Multiple auction links can differ only in instance ID. Collapse
             -- equivalent choices after scoring the actual variant.
@@ -496,10 +640,11 @@ function UF.rank(reason, level, parent, scanStarted)
         if not gear then
             local equipped, missingSlots
             stage = "read equipment"
-            gear, equipped, missingSlots = equipment(model,dual,playerLevel,current.ids)
+            gear, equipped, missingSlots = equipment(model,dual,playerLevel,current.ids,style)
+            addBought()
             local write = current.pass == 1 and log or progress
-            write(context,"Equipped gear read","pass=%d equipped=%d missingScoreSlots=%s",
-                current.pass,equipped,missingSlots ~= "" and missingSlots or "none")
+            write(context,"Equipped gear read","pass=%d equipped=%d bought=%d weapons=%s missingScoreSlots=%s",
+                current.pass,equipped,#db.bought,style,missingSlots ~= "" and missingSlots or "none")
         end
         stage = "score items"
         -- The frame deadline limits each batch. Without a clock, take 50.
@@ -558,7 +703,7 @@ function UF.rank(reason, level, parent, scanStarted)
                 offers = {}
                 for i,offer in ipairs(candidates) do offers[i] = offer end
             end
-            market = {candidates=offers,gear=gear,context=context}
+            market = {candidates=offers,gear=gear,owned=owned,context=context}
             -- Without every worn item's score, most upgrades are still absent.
             if #UF.rows > 0 and not results.equippedStats then flowState().ready = true end
         end
@@ -627,6 +772,7 @@ function UF.rank(reason, level, parent, scanStarted)
             end
             return
         end
+        style = UF.weaponStyle()
         dual = (C_SpellBook and C_SpellBook.IsSpellKnown and C_SpellBook.IsSpellKnown(674))
             or (IsPlayerSpell and IsPlayerSpell(674)) or (IsSpellKnown and IsSpellKnown(674))
         useCache(table.concat({select(2,UnitClass("player")),UF.profileLabel,playerLevel,tostring(not not dual)},":"))
@@ -1038,6 +1184,99 @@ function UF.scan(reason)
     end)
 end
 
+-- The item search currently on the Buy tab, for auctions the client can't
+-- look up by ID alone.
+local searchKey
+local bids = {}
+
+local function auctionDetails(auctionID)
+    local info = AH.GetAuctionInfoByID and AH.GetAuctionInfoByID(auctionID)
+    if info and info.itemLink and info.buyoutAmount then return info end
+    local key = info and info.itemKey or searchKey
+    if key and AH.GetNumItemSearchResults then
+        for i = 1,AH.GetNumItemSearchResults(key) or 0 do
+            local result = AH.GetItemSearchResultInfo(key,i)
+            if result and result.auctionID == auctionID then return result end
+        end
+    end
+    return info
+end
+
+-- Buyouts and bids both go through PlaceBid. Remember buyouts of the item the
+-- player opened from the finder, and wait for the server to confirm them.
+local function bidPlaced(auctionID, amount)
+    local row = UF.opened
+    if not visit or not row then return end
+    local info = auctionDetails(auctionID)
+    if not info then
+        log(visit,"Purchase not tracked","auctionID=%s reason=no auction details",tostring(auctionID))
+        return
+    end
+    local wanted = item.GetItemInfoInstant(row.link)
+    local id = info.itemKey and info.itemKey.itemID or info.itemLink and item.GetItemInfoInstant(info.itemLink)
+    if id ~= wanted then return end
+    if not info.buyoutAmount or info.buyoutAmount <= 0 or amount < info.buyoutAmount then
+        log(visit,"Bid placed","name=%s copper=%d",tostring(row.name),amount)
+        return
+    end
+    bids[auctionID] = {link=info.itemLink or row.link,price=amount,row=row}
+    log(visit,"Buyout requested","name=%s copper=%d",tostring(row.name),amount)
+end
+
+-- The listing just bought is gone. Offer the next known copy, if any.
+local function takeListing(link, paid)
+    for _, cache in pairs({db.cache or false,UF.preview or false,UF.draft or false}) do
+        local first = cache and cache.prices[link]
+        if first and first <= paid then
+            local second = cache.secondPrices and cache.secondPrices[link]
+            cache.prices[link] = second and (second >= paid or second == first) and second or nil
+            if second then cache.secondPrices[link] = nil end
+        end
+    end
+end
+
+local function purchaseCompleted(auctionID)
+    -- Without an ID, only an unambiguous request can be the one confirmed.
+    if auctionID == nil then
+        local only = next(bids)
+        if only and next(bids,only) == nil then auctionID = only end
+    end
+    local bid = auctionID ~= nil and bids[auctionID]
+    if not bid then return end
+    bids[auctionID] = nil
+    local key = variantKey(bid.link)
+    local same = key == variantKey(bid.row.link)
+    local worn = wornCopies(key)
+    for _, bought in ipairs(db.bought) do
+        if variantKey(bought.link) == key then worn = worn+1 end
+    end
+    local bought = {link=bid.link,price=bid.price,worn=worn,at=time(),
+        name=same and bid.row.name or item.GetItemInfo(bid.link) or bid.row.name}
+    db.bought[#db.bought+1] = bought
+    takeListing(same and bid.row.link or bid.link,bid.price)
+    local budget = UF.budget()
+    if budget > 0 then
+        UF.setBudget(math.max(0,budget-bid.price))
+        db.spentOut = UF.budget() == 0 or nil
+    end
+    log(visit,"Item bought","name=%s copper=%d budgetCopper=%d waiting=%d",
+        tostring(bought.name),bought.price,UF.budget(),#db.bought)
+    if not visit then return end
+    UF.rank("item bought")
+    if UF.purchased then UF.purchased(bought) end
+end
+
+function UF.announce(message)
+    status(message, UF.currentContext(), "success", 20)
+end
+
+if hooksecurefunc and AH.PlaceBid then
+    hooksecurefunc(AH,"PlaceBid",function(auctionID, amount)
+        local ok, trace = xpcall(function() bidPlaced(auctionID,amount) end,UF.trace)
+        if not ok then log(visit,"Purchase not tracked","%s",trace) end
+    end)
+end
+
 local function onEvent(event, name, success)
     if event == "ADDON_LOADED" then
         if name ~= addon then return end
@@ -1047,6 +1286,7 @@ local function onEvent(event, name, success)
         UF.startLog(db)
         activeModel()
         db.gold = db.gold or 0
+        db.bought = db.bought or {}
         db.silver = math.max(0,math.min(99,math.floor(tonumber(db.silver) or 0)))
         log(nil,"Saved state loaded","profile=%s budgetCopper=%d cachedSnapshot=%s cachedAuctions=%s",
             db.profile or "none",db.gold*10000+db.silver*100,tostring(db.cache and db.cache.at),
@@ -1056,6 +1296,7 @@ local function onEvent(event, name, success)
         visit = visit or UF.context(nil,"visit")
         duplicateEvents = 0
         log(visit,"Auction House opened")
+        clearEquipped()
         -- Every comparison needs the stats of worn gear. Load them while the
         -- player is still on another tab.
         for slot = 1,18 do
@@ -1073,6 +1314,9 @@ local function onEvent(event, name, success)
         stopPlan("Auction House closed")
         UF.preview = nil
         UF.ignored, UF.ignoredCount, ignoreVersion = {}, 0, 0
+        UF.opened, searchKey, bids = nil,nil,{}
+        db.spentOut = nil
+        if db.gold == 0 and db.silver == 0 then db.copper = nil end
         visit, market, snapshot, marketOpened, previewLoad, flow = nil,nil,nil,nil,nil,nil
         UF.leave()
     elseif event == "ITEM_DATA_LOAD_RESULT" or event == "GET_ITEM_INFO_RECEIVED" then
@@ -1141,8 +1385,13 @@ local function onEvent(event, name, success)
     elseif event == "PLAYER_LOGOUT" then
         log(UF.currentContext(),"Session ended","scanStage=%s comparisonActive=%s planActive=%s duplicateSnapshotEvents=%d",
             job and job.stage or "none",tostring(ranking ~= nil),tostring(plan ~= nil and not plan.ready),duplicateEvents or 0)
-    elseif visit and (marketOpened or UF.visible()) then
-        UF.rank("equipment changed")
+    elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then
+        searchKey = name
+    elseif event == "AUCTION_HOUSE_PURCHASE_COMPLETED" then
+        purchaseCompleted(name)
+    elseif event == "PLAYER_EQUIPMENT_CHANGED" and db then
+        clearEquipped()
+        if visit and (marketOpened or UF.visible()) then UF.rank("equipment changed") end
     end
 end
 
@@ -1159,4 +1408,5 @@ events:SetScript("OnEvent", function(_, event, name, success)
 end)
 for _,event in ipairs({"ADDON_LOADED","AUCTION_HOUSE_SHOW","AUCTION_HOUSE_CLOSED","REPLICATE_ITEM_LIST_UPDATE",
     "ITEM_DATA_LOAD_RESULT","GET_ITEM_INFO_RECEIVED","TRAIT_CONFIG_UPDATED","ACTIVE_TALENT_GROUP_CHANGED",
-    "PLAYER_EQUIPMENT_CHANGED","PLAYER_LEVEL_UP","PLAYER_LOGOUT"}) do events:RegisterEvent(event) end
+    "PLAYER_EQUIPMENT_CHANGED","PLAYER_LEVEL_UP","PLAYER_LOGOUT","ITEM_SEARCH_RESULTS_UPDATED",
+    "AUCTION_HOUSE_PURCHASE_COMPLETED"}) do events:RegisterEvent(event) end

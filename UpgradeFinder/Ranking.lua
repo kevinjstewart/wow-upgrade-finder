@@ -11,6 +11,14 @@ UF.slots = slots
 UF.slotNames = {"Head","Neck","Shoulders","Shirt","Chest","Waist","Legs","Feet","Wrists","Hands","Ring 1","Ring 2",
     "Trinket 1","Trinket 2","Back","Main hand","Off hand","Ranged"}
 
+-- Weapon setups a player can ask for. "shield" is a one-hander with a shield.
+function UF.weaponFits(style, loc, slot)
+    if style == "any" or (slot ~= 16 and slot ~= 17) then return true end
+    if style == "2h" then return loc == "INVTYPE_2HWEAPON" end
+    if loc == "INVTYPE_2HWEAPON" then return false end
+    return style ~= "shield" or slot == 16 or loc == "INVTYPE_SHIELD"
+end
+
 -- Missing stats for occupied slots block that comparison until item data loads.
 local function exceedsLimit(equipped, group, limit, slot, twoHand)
     if not group then return false end

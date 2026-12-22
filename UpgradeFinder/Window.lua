@@ -1,5 +1,6 @@
 local _, UF = ...
 local panel, entry, scan, profile, sort, goldInput, silverInput, clearBudget
+local weaponButton, boughtButton
 local slotButton, searchInput, searchPlaceholder, clearSearch, restoreHidden
 local summary, footer, scrollbar, header, planSummary
 local emptyCard, emptyIcon, emptyTitle, emptyBody, emptyAction
@@ -82,7 +83,7 @@ local function hidePopup()
     popupOwner = nil
 end
 
-local function showPopup(owner, items)
+local function showPopup(owner, items, width)
     if popupMenu and popupMenu:IsShown() and popupOwner == owner then
         hidePopup()
         return
@@ -103,7 +104,8 @@ local function showPopup(owner, items)
         popupMenu:SetScript("OnHide",function() popupOwner = nil end)
     end
     popupOwner = owner
-    local y, width = -6, 176
+    local y = -6
+    width = width or 176
     for _, btn in ipairs(popupItems) do btn:Hide() end
     for i, item in ipairs(items) do
         local btn = popupItems[i]
@@ -174,6 +176,7 @@ local function openAuction(row)
         return
     end
     selected = row
+    UF.opened = row
     closeFinder()
     local ah = AuctionHouseFrame
     ah:GetCategoriesList():SetSelectedCategory(nil)
@@ -184,6 +187,10 @@ end
 local function handleRowClick(row, mouseButton)
     if not row then return end
     hidePopup()
+    if row.owned and not (IsShiftKeyDown and IsShiftKeyDown()) and not (IsControlKeyDown and IsControlKeyDown()) then
+        UF.warn("You already bought this item. It's part of the plan at no extra cost.")
+        return
+    end
     if mouseButton == "RightButton" then
         UF.ignoreItem(row)
         return
@@ -205,7 +212,9 @@ local function tooltip(b)
     GameTooltip:SetOwner(b,"ANCHOR_RIGHT")
     GameTooltip:SetHyperlink(r.link)
     GameTooltip:AddLine(" ")
-    GameTooltip:AddLine("Replaces: " .. (r.old or "Empty slot"), 1,.82,.4,true)
+    local waiting = false
+    for _, bought in ipairs(UF.db.bought) do waiting = waiting or bought.link == r.old end
+    GameTooltip:AddLine("Replaces: " .. (r.old or "Empty slot") .. (waiting and " (bought, not equipped yet)" or ""), 1,.82,.4,true)
     if r.off then GameTooltip:AddLine("Also unequips: " .. r.off, 1,.82,.4,true) end
     if r.moved then
         GameTooltip:AddLine(("Moves %s from %s to %s"):format(r.moved.link,
@@ -214,6 +223,11 @@ local function tooltip(b)
     GameTooltip:AddLine(("%+.2f upgrade score (%s)"):format(r.gain, UF.profileLabel or ""),.4,1,.5)
     if r.percent then
         GameTooltip:AddLine(("%+.1f%% stronger than replaced gear"):format(r.percent),.4,1,.5)
+    end
+    if r.owned then
+        GameTooltip:AddLine("Already bought. Equip it with the rest of this plan.",.8,.8,.8,true)
+        GameTooltip:Show()
+        return
     end
     GameTooltip:AddLine(("Value: %.2f score per gold"):format(r.gain*10000/r.price),.8,.8,.8)
     GameTooltip:AddLine(" ")
@@ -283,11 +297,15 @@ local function setEmptyState(title, bodyText, actionLabel, actionCallback, iconP
     emptyCard:Show()
 end
 
+local function showBudget()
+    local gold, silver = UF.db.gold, UF.db.silver or 0
+    goldInput:SetText(gold > 0 and tostring(gold) or "")
+    silverInput:SetText(silver > 0 and tostring(silver) or "")
+end
+
 local function clearBudgetValues()
-    UF.db.gold = 0
-    UF.db.silver = 0
-    goldInput:SetText("")
-    silverInput:SetText("")
+    UF.setBudget(0)
+    showBudget()
     goldInput:ClearFocus()
     silverInput:ClearFocus()
     UF.log(UF.currentContext(),"Budget cleared")
@@ -347,8 +365,10 @@ end
 
 local function visibleOffers(db)
     holdRows()
-    local available = db.gold * 10000 + (db.silver or 0) * 100
-    local planning = available > 0
+    -- Spending the whole budget keeps the plan open instead of listing
+    -- every upgrade the player has no gold left for.
+    local available = UF.budget()
+    local planning = available > 0 or db.spentOut == true
     if showingPlan ~= planning then
         showingPlan = planning
         if not planning then
@@ -435,6 +455,10 @@ local function visibleOffers(db)
     if #shownPlan.rows == 0 then
         if loading then
             showLoading()
+        elseif same and db.spentOut then
+            setEmptyState("Budget spent",
+                "Raise your budget to plan more purchases, or clear it to browse all individual upgrades.",
+                "Clear budget", clearBudgetValues, "Interface\\Icons\\INV_Misc_Coin_02")
         elseif same then
             setEmptyState("No upgrades fit your budget",
                 "Try raising your budget, or clear it to browse all individual upgrades.",
@@ -461,7 +485,7 @@ local function drawRows(value)
             b.slot:SetText(UF.slotNames[r.slot])
             b.points:SetText(("%+.1f"):format(r.gain))
             b.percent:SetText(r.percent and ("%+.1f%%"):format(r.percent) or "—")
-            b.price:SetText(coinText(r.price))
+            b.price:SetText(r.owned and "Bought" or coinText(r.price))
             b:Show()
             if refreshTip then tooltip(b) end
         else
@@ -477,8 +501,17 @@ local colors = {
 }
 
 local lastActivityMsg, lastActivityTone, lastDetailText
+local purchaseMessage
 local function drawActivity()
     local message, tone, started, progress = UF.activity()
+    if purchaseMessage and message == purchaseMessage and showingPlan and shownPlan and shownPlan.budget == UF.budget() then
+        for _, row in ipairs(results) do
+            if not row.owned then
+                message = ("%s Next in plan: %s, %s."):format(message,row.name,coinText(row.price))
+                break
+            end
+        end
+    end
     local color = colors[tone]
     if message ~= lastActivityMsg then
         lastActivityMsg = message
@@ -526,6 +559,8 @@ local columns = {
     {key="price", sort="price", title="Buyout", fraction=.15},
 }
 
+local weaponCaptions = {any="Any", ["1h"]="1H", ["2h"]="2H", shield="1H + shield"}
+
 local function updateHeaderArrows(sortKey, sortAsc)
     for _, col in ipairs(columns) do
         local cell = header[col.key]
@@ -557,14 +592,21 @@ local function draw()
     sort:SetText(sortKey == "value" and "Sort: Best value" or "Sort: Top gain")
     updateHeaderArrows(sortKey, sortAsc)
 
-    local hasBudget = db.gold > 0 or (db.silver or 0) > 0
+    local hasBudget = UF.budget() > 0 or db.spentOut == true
     clearBudget:SetShown(hasBudget)
 
     local sf = slotFilterById[slotFilter]
     slotButton:SetText("Slot: " .. (sf and sf.label or "All slots"))
     if searchPlaceholder then searchPlaceholder:SetShown(searchQuery == "") end
     clearSearch:SetShown(searchQuery ~= "")
+    weaponButton:SetShown(db.profile ~= nil and select(2,UnitClass("player")) ~= "ROGUE")
+    weaponButton:SetText("Weapons: " .. weaponCaptions[UF.weaponStyle()])
+    local bought = #db.bought
+    boughtButton:SetShown(bought > 0)
+    boughtButton:SetText(("Bought (%d)"):format(bought))
     local hidden = UF.ignoredCount or 0
+    restoreHidden:ClearAllPoints()
+    restoreHidden:SetPoint("TOPRIGHT",bought > 0 and -114 or -4,-30)
     restoreHidden:SetShown(hidden > 0)
     if hidden > 0 then
         restoreHidden:SetText(("Hidden (%d) · Restore"):format(hidden))
@@ -682,6 +724,7 @@ local function budgetField(parent, previous, unit, texture, width, digits, maxim
             self:SetText(tostring(value))
         end
         UF.db[unit] = value
+        UF.db.copper, UF.db.spentOut = nil,nil
         UF.log(UF.currentContext(),"Budget edited","gold=%d silver=%d",UF.db.gold,UF.db.silver)
         scrollbar:SetValue(0)
         UF.draw()
@@ -729,6 +772,39 @@ local function openProfileMenu(owner)
         end
     end
     showPopup(owner, items)
+end
+
+local shieldClasses = {PALADIN=true, SHAMAN=true, WARRIOR=true}
+local function openWeaponMenu(owner)
+    local style, automatic = UF.weaponStyle()
+    local items = {
+        {label=UF.db.profile == "Protection" and "Auto (one-hand + shield)" or "Auto (any weapon)",
+            checked=automatic, onClick=function() UF.setWeaponStyle(nil) UF.draw() end},
+        {divider=true},
+    }
+    local function add(id, caption)
+        items[#items+1] = {label=caption, checked=not automatic and style == id, onClick=function()
+            UF.setWeaponStyle(id)
+            UF.draw()
+        end}
+    end
+    if shieldClasses[select(2,UnitClass("player"))] then add("shield","One-hand + shield") end
+    add("1h","One-handed only")
+    add("2h","Two-handed only")
+    add("any","Any weapon")
+    showPopup(owner,items,190)
+end
+
+local function openBoughtMenu(owner)
+    local items = {}
+    for _, bought in ipairs(UF.db.bought) do
+        items[#items+1] = {label="Remove " .. bought.name, onClick=function() UF.removeBought(bought) end}
+    end
+    if #items > 1 then
+        items[#items+1] = {divider=true}
+        items[#items+1] = {label="Remove all", onClick=function() UF.removeBought() end}
+    end
+    showPopup(owner,items,280)
 end
 
 local function openSlotMenu(owner)
@@ -828,7 +904,7 @@ local function create(ah)
     hint(slotButton,"Slot filter","Show only upgrades for a specific gear slot or category.")
 
     searchInput = CreateFrame("EditBox",nil,content,"InputBoxTemplate")
-    searchInput:SetSize(200,24)
+    searchInput:SetSize(150,24)
     searchInput:SetPoint("LEFT",slotButton,"RIGHT",14,0)
     searchInput:SetAutoFocus(false)
     searchInput:SetMaxLetters(60)
@@ -867,6 +943,15 @@ local function create(ah)
     clearSearch:SetPoint("LEFT",searchInput,"RIGHT",4,0)
     clearSearch:Hide()
     hint(clearSearch,"Clear search","Show all items.")
+
+    weaponButton = button(content,"Weapons: Any",146,function(self) openWeaponMenu(self) end)
+    weaponButton:SetPoint("LEFT",clearSearch,"RIGHT",8,0)
+    hint(weaponButton,"Weapon setup","Choose which weapons to show. Worn weapons that don't fit your choice count as an empty slot. Each profile remembers its own setting.")
+
+    boughtButton = button(content,"Bought (0)",104,function(self) openBoughtMenu(self) end)
+    boughtButton:SetPoint("TOPRIGHT",-4,-30)
+    boughtButton:Hide()
+    hint(boughtButton,"Bought, not equipped yet","These items count as worn until you equip them. Click to remove one you resold or won't use.")
 
     restoreHidden = button(content,"Hidden (0) · Restore",142,function()
         hidePopup()
@@ -1020,9 +1105,7 @@ local function create(ah)
     layout(body,body:GetWidth(),body:GetHeight())
     panel:SetScript("OnShow",function()
         UF.log(UF.currentContext(),"Finder shown")
-        goldInput:SetText(UF.db.gold>0 and tostring(UF.db.gold) or "")
-        local silver = UF.db.silver or 0
-        silverInput:SetText(silver>0 and tostring(silver) or "")
+        showBudget()
         UF.openMarket()
         UF.draw()
     end)
@@ -1087,6 +1170,21 @@ function UF.leave()
         selected, sortedSource, sortedCacheKey, sortedRows = nil,nil,nil,nil
         shownRows, shownSource, shownFlow, shownPlan = {}, "", nil, nil
     end
+end
+-- The server confirmed a purchase. Return to the list for the next one once
+-- Blizzard's own Buy tab has handled the same event.
+function UF.purchased(bought)
+    purchaseMessage = ("Bought %s for %s."):format(bought.name,coinText(bought.price))
+    UF.announce(purchaseMessage)
+    C_Timer.After(0,function()
+        if not entry or not entry:IsVisible() then return end
+        if panel:IsShown() then
+            showBudget()
+            UF.draw()
+        else
+            entry:Click()
+        end
+    end)
 end
 function UF.visible()
     return panel and panel:IsVisible()
