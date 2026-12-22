@@ -8,6 +8,8 @@ local popupMenu, popupOwner
 local popupItems = {}
 local showingPlan = false
 local selected, sortedSource, sortedCacheKey, sortedRows
+local body, game, playButton
+local shownRows, shownSource, shownFlow, shownPlan = {}, ""
 local slotFilter, searchQuery = "all", ""
 local lastByValue
 local controls, results = {}, {}
@@ -256,8 +258,13 @@ local function ordered(rows, sortKey, sortAsc)
             if matchesFilters(row) then filtered[#filtered+1] = row end
         end
         sortedRows = UF.shortlist(filtered, sortKey, sortAsc)
-        sortedSource, sortedCacheKey = rows, cacheKey
+        -- New results for the same view keep the clicked item highlighted.
+        local link = selected and cacheKey == sortedCacheKey and selected.link
         selected = nil
+        for _, row in ipairs(link and sortedRows or {}) do
+            if row.link == link then selected = row break end
+        end
+        sortedSource, sortedCacheKey = rows, cacheKey
     end
     return sortedRows
 end
@@ -307,35 +314,82 @@ local function hasActiveFilter()
     return slotFilter ~= "all" or searchQuery ~= "" or (UF.ignoredCount or 0) > 0
 end
 
+local function priceSource()
+    local cache = UF.currentPrices()
+    if not cache then return UF.loading() and "" or "No saved scan yet" end
+    local text
+    if UF.preview then
+        local function day(age)
+            return age == 0 and "today" or age == 1 and "yesterday" or ("%d days ago"):format(age)
+        end
+        local newest, oldest = UF.preview.newestAge or 0, UF.preview.oldestAge or 0
+        text = "Estimated from Auctionator (" .. (newest == oldest and day(newest) or
+            day(oldest) .. " to " .. day(newest)) .. ")"
+    else
+        local age = math.max(0,math.floor((time()-cache.at)/60))
+        text = age == 0 and "Updated just now" or ("Updated %dm ago"):format(age)
+    end
+    if cache.total then text = text .. ("  •  %d auctions scanned"):format(cache.total) end
+    local missing = (UF.unresolved or 0) + (cache.missing or 0)
+    if missing > 0 and not UF.loading() then text = text .. ("  •  %d couldn't be checked"):format(missing) end
+    return text
+end
+
+-- Comparisons publish rows many times while item details load. Showing each
+-- one would move items around under the cursor. The list on screen changes at
+-- most twice per flow: once for the first full list, and once when it is final.
+local function holdRows()
+    local flow, ready = UF.listState()
+    if not flow or (ready and shownFlow ~= flow) then
+        shownRows, shownFlow, shownSource = UF.rows, flow, priceSource()
+    end
+end
+
 local function visibleOffers(db)
+    holdRows()
     local available = db.gold * 10000 + (db.silver or 0) * 100
     local planning = available > 0
     if showingPlan ~= planning then
         showingPlan = planning
-        if not planning then UF.shoppingPlan(0) end
+        if not planning then
+            UF.shoppingPlan(0)
+            shownPlan = nil
+        end
         planSummary:SetShown(planning)
         local top = planning and -108 or -84
         header:SetPoint("TOPLEFT",0,top)
         header:SetPoint("TOPRIGHT",0,top)
     end
     emptyCard:Hide()
+    local loading = UF.loading()
+    local function showLoading()
+        setEmptyState("Looking for upgrades…",
+            "This can take a minute. You can use the other Auction House tabs, and a chat message will tell you when it's done.",
+            "Play Flappy Gryphon", function() game.play() end, "Interface\\Icons\\INV_Misc_PocketWatch_01")
+    end
     local sortKey, sortAsc = activeSort(db)
     if not planning then
-        local list = ordered(UF.rows, sortKey, sortAsc)
+        local list = ordered(shownRows, sortKey, sortAsc)
         if #list == 0 then
             if not db.profile then
                 setEmptyState("No leveling profile",
                     "Leveling profiles cover levels 1–59. Switch to a leveling character to compare gear.",
                     nil, nil, "Interface\\Icons\\INV_Misc_Book_09")
-            elseif not UF.currentPrices() and not UF.busy and not UF.ranking then
+            elseif #shownRows == 0 and loading then
+                showLoading()
+            elseif not UF.currentPrices() then
                 setEmptyState("Ready to find upgrades",
                     "Scan the Auction House to compare listed gear against what you're wearing.",
                     "Scan market", function() UF.scan() end, "Interface\\AddOns\\UpgradeFinder\\Icon")
-            elseif #UF.rows > 0 and hasActiveFilter() then
+            elseif #shownRows > 0 then
                 setEmptyState("No matching upgrades",
                     "None of the available upgrades match your current slot filter, search, or hidden items.",
                     "Reset filters", resetAllFilters, "Interface\\Icons\\INV_Misc_Spyglass_03")
-            elseif not UF.busy and not UF.ranking and UF.currentPrices() then
+            elseif (UF.unresolved or 0) > 0 then
+                setEmptyState("No upgrades found",
+                    "Nothing beats your equipped gear so far, but some items couldn't be checked. Reopen the Auction House to try them again.",
+                    nil, nil, "Interface\\Icons\\INV_Misc_Spyglass_03")
+            else
                 setEmptyState("Your gear is looking great!",
                     "No listed items beat your currently equipped gear for this profile.",
                     nil, nil, "Interface\\Icons\\Spell_Holy_GreaterBlessingofKings")
@@ -344,37 +398,44 @@ local function visibleOffers(db)
         return list
     end
 
-    local plan, spent, gain, ready
-    local message
-    if not db.profile then
-        message = "No leveling profile is available for this character."
-    elseif not UF.currentPrices() then
-        message = "Scan the market first to build a shopping plan."
-    else
-        plan, spent, gain, ready = UF.shoppingPlan(available)
-        if not ready then
-            message = UF.ranking and "Comparing gear for your budget…" or "Finding the best upgrades for your budget…"
-        end
-    end
-    if message then
-        planSummary:SetText(message)
-        if not UF.currentPrices() and db.profile and not UF.busy and not UF.ranking then
+    if not db.profile or (not UF.currentPrices() and not loading) then
+        shownPlan = nil
+        planSummary:SetText(db.profile and "Scan the market first to build a shopping plan."
+            or "No leveling profile is available for this character.")
+        if db.profile then
             setEmptyState("Scan to build your plan",
                 "Run a market scan first so Upgrade Finder can pick the strongest combo for your budget.",
                 "Scan market", function() UF.scan() end, "Interface\\AddOns\\UpgradeFinder\\Icon")
         end
         return {}
     end
-    local provisional = UF.draft or UF.ranking or (UF.unresolved or 0) > 0 or (UF.currentPrices().missing or 0) > 0
-    planSummary:SetText(("%s   •   Total %s   •   +%.1f score   •   %s left"):format(
-        provisional and "Draft plan" or "Best plan", coinText(spent), gain, coinText(available-spent)))
-    local list = ordered(plan, sortKey, sortAsc)
-    if #plan == 0 then
-        if provisional then
-            setEmptyState("Building your plan…",
-                "Still checking listings—no matching upgrades have loaded yet.",
-                nil, nil, "Interface\\Icons\\INV_Misc_PocketWatch_01")
-        else
+    -- Plans follow the same rule as the list: one early plan per flow, then the
+    -- final one. Until a replacement is ready, the current plan stays put.
+    local flow, ready = UF.listState()
+    local ignored = UF.ignoredCount or 0
+    local same = shownPlan and shownPlan.budget == available and shownPlan.ignored == ignored
+    if not (flow and same and shownPlan.flow == flow) and (not flow or ready) then
+        local plan, spent, gain, done = UF.shoppingPlan(available)
+        if done then
+            shownPlan = {rows=plan,spent=spent,gain=gain,budget=available,ignored=ignored,flow=flow}
+            same = true
+        end
+    end
+    if not same then planSummary:SetText("Building your plan…") end
+    if not shownPlan then
+        if loading then showLoading() end
+        return {}
+    end
+    if same then
+        planSummary:SetText(("%s   •   Total %s   •   +%.1f score   •   %s left"):format(
+            loading and "Draft plan" or "Best plan", coinText(shownPlan.spent), shownPlan.gain,
+            coinText(available-shownPlan.spent)))
+    end
+    local list = ordered(shownPlan.rows, sortKey, sortAsc)
+    if #shownPlan.rows == 0 then
+        if loading then
+            showLoading()
+        elseif same then
             setEmptyState("No upgrades fit your budget",
                 "Try raising your budget, or clear it to browse all individual upgrades.",
                 "Clear budget", clearBudgetValues, "Interface\\Icons\\INV_Misc_Coin_02")
@@ -411,18 +472,13 @@ local function drawRows(value)
 end
 
 local colors = {
-    work={1,.82,.2}, wait={.45,.8,1}, success={.4,1,.5},
+    work={1,.82,.2}, success={.4,1,.5},
     warning={1,.65,.25}, error={1,.35,.3}, idle={1,1,1},
 }
 
-local function grouped(n)
-    if n < 1000 then return tostring(n) end
-    return grouped(math.floor(n/1000)) .. (",%03d"):format(n%1000)
-end
-
 local lastActivityMsg, lastActivityTone, lastDetailText
 local function drawActivity()
-    local message, tone, started, done, total = UF.activity()
+    local message, tone, started, progress = UF.activity()
     local color = colors[tone]
     if message ~= lastActivityMsg then
         lastActivityMsg = message
@@ -438,13 +494,13 @@ local function drawActivity()
         local elapsed = GetTime()-started
         local width = track:GetWidth()
         local offset, fraction, prefix = 0, .2, ""
-        if total and total > 0 then
-            fraction = done/total
-            prefix = ("%s / %s    %d%%    "):format(grouped(done),grouped(total),math.floor(fraction*100))
+        if progress then
+            fraction = progress
+            prefix = ("%d%%  •  "):format(math.floor(fraction*100))
         else
             offset = (1-fraction) * (.5-.5*math.cos(elapsed*3))
         end
-        local nextDetail = prefix .. ("%.1fs"):format(elapsed)
+        local nextDetail = prefix .. ("%ds"):format(elapsed)
         if nextDetail ~= lastDetailText then
             lastDetailText = nextDetail
             detail:SetText(nextDetail)
@@ -521,22 +577,19 @@ local function draw()
     scrollbar:SetMinMaxValues(0,maxOffset)
     scrollbar:SetValue(offset)
     scrollbar:SetShown(maxOffset > 0)
-    local cache = UF.currentPrices()
-    local age = cache and math.max(0,math.floor((time()-cache.at)/60))
-    local freshness = age and (age == 0 and "Updated just now" or ("Updated %dm ago"):format(age)) or "No saved scan yet"
-    if UF.preview then
-        local function day(age)
-            return age == 0 and "today" or age == 1 and "yesterday" or ("%d days ago"):format(age)
-        end
-        local newest, oldest = UF.preview.newestAge or 0, UF.preview.oldestAge or 0
-        freshness = "Estimated from Auctionator (" .. (newest == oldest and day(newest) or
-            day(oldest) .. " to " .. day(newest)) .. ")"
-    elseif age and age >= 15 then freshness = freshness .. " (outdated)" end
-    local auctions = cache and cache.total and ("  •  %d auctions scanned"):format(cache.total) or ""
-    local missing = (UF.unresolved or 0) + (cache and cache.missing or 0)
-    local unit = showingPlan and (#results == 1 and "planned item" or "planned items") or (#results == 1 and "upgrade" or "upgrades")
-    footer:SetText(("%d %s%s  •  %s%s"):format(#results,unit,auctions,freshness,
-        missing > 0 and ((UF.busy or UF.ranking) and "  •  %d loading" or "  •  %d couldn't load"):format(missing) or ""))
+    -- The status line already counts every upgrade. Only add what it doesn't say.
+    local count = ""
+    if showingPlan then
+        count = ("%d planned item%s"):format(#results,#results == 1 and "" or "s")
+    elseif #results ~= #shownRows then
+        count = ("Showing %d of %d"):format(#results,#shownRows)
+    end
+    footer:SetText(count .. (count ~= "" and shownSource ~= "" and "  •  " or "") .. shownSource)
+    playButton:SetShown(UF.loading() and not game:IsShown() and not emptyCard:IsShown())
+    if game:IsShown() then game.refresh() end
+    -- Rows waiting to be replaced after a gear or profile change are dimmed.
+    local flow, _, current = UF.listState()
+    body:SetAlpha(flow and not current and #results > 0 and .5 or 1)
     drawRows(scrollbar:GetValue())
     drawActivity()
     displayFailed = false
@@ -892,7 +945,15 @@ local function create(ah)
     footer:SetPoint("BOTTOMLEFT",4,6)
     footer:SetPoint("BOTTOMRIGHT",-4,6)
     footer:SetJustifyH("RIGHT")
-    local body = CreateFrame("Frame",nil,content,"AuctionHouseBackgroundTemplate")
+    playButton = button(content,"Play Flappy Gryphon",160,function()
+        hidePopup()
+        game.play()
+        UF.draw()
+    end)
+    playButton:SetPoint("BOTTOMLEFT",2,2)
+    playButton:Hide()
+    hint(playButton,"Flappy Gryphon","A quick game while you wait. Click to flap and fly through the gaps. Your results stay put until you close it.")
+    body = CreateFrame("Frame",nil,content,"AuctionHouseBackgroundTemplate")
     body:SetPoint("TOPLEFT",header,"BOTTOMLEFT")
     body:SetPoint("BOTTOMRIGHT",0,32)
     scrollbar = CreateFrame("Slider","UpgradeFinderResultsScrollBar",body,"UIPanelScrollBarTemplate")
@@ -936,10 +997,12 @@ local function create(ah)
     emptyBody:SetWordWrap(true)
     emptyBody:SetWidth(310)
     emptyBody:SetTextColor(.82,.77,.68)
-    emptyAction = button(emptyCard,"Scan market",140,function() UF.scan() end)
+    emptyAction = button(emptyCard,"Scan market",170,function() UF.scan() end)
     emptyAction:SetHeight(26)
     emptyAction:SetPoint("BOTTOM",0,14)
     emptyCard:Hide()
+
+    game = UF.createGame(content,body,button,label)
 
     -- Resizing the AH also resizes every column and changes the number of
     -- visible rows. Reuse the existing row buttons when the window shrinks.
@@ -1009,7 +1072,7 @@ end
 function UF.enter()
     if not AuctionHouseFrame then C_AddOns.LoadAddOn("Blizzard_AuctionHouseUI") end
     if not panel then create(AuctionHouseFrame) end
-    UF.status = UF.db.cache and "Showing saved prices. Click any item to check live listings." or "Click Scan market to find gear upgrades."
+    UF.idleStatus = UF.db.cache and "Showing saved prices. Click any item to check live listings." or "Click Scan market to find gear upgrades."
     entry:Show()
 end
 function UF.leave()
@@ -1017,10 +1080,12 @@ function UF.leave()
     if panel then
         panel:Hide()
         entry:Hide()
+        game:Hide()
         scrollbar:SetValue(0)
         slotFilter, searchQuery = "all", ""
         if searchInput then searchInput:SetText("") end
         selected, sortedSource, sortedCacheKey, sortedRows = nil,nil,nil,nil
+        shownRows, shownSource, shownFlow, shownPlan = {}, "", nil, nil
     end
 end
 function UF.visible()

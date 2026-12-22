@@ -278,10 +278,10 @@ check("stalled throttle yields retry",not UF.busy and requests==0)
 ready=true
 UF.scan()
 advance(52)
-check("late response is still awaited",UF.busy and UF.status:find("Still waiting"))
+check("late response is still awaited",UF.busy and UF.logText():find("Snapshot still pending",1,true))
 do
     local _,tone,started,done = UF.activity()
-    check("waiting shows elapsed time without a guessed percentage",tone=="wait" and GetTime()-started==52 and not done)
+    check("waiting shows elapsed time without a guessed percentage",tone=="work" and GetTime()-started==52 and not done)
 end
 auctions={{link="suffix-A",price=500},{link="suffix-A",price=100},{link="suffix-B",price=250},
     {link="other",price=1,usable=false},{link="bid",price=0}}
@@ -354,9 +354,9 @@ C_Item.GetItemInfoInstant=function(id)
 end
 fire("REPLICATE_ITEM_LIST_UPDATE")
 do
-    local message,tone,started,done,total=UF.activity()
+    local message,tone,started,done=UF.activity()
     check("active scan reports actual row progress",message=="Scanning the Auction House…" and tone=="work" and
-        started and done>0 and done<total and total==20001)
+        started and done>0 and done<.5)
 end
 for _=1,80 do fire("REPLICATE_ITEM_LIST_UPDATE") end
 advance(1)
@@ -534,7 +534,7 @@ UF.scan()
 local requestCount=requests
 fire("REPLICATE_ITEM_LIST_UPDATE")
 advance(.2)
-check("pending rows switch to detail wait",UF.activity():find("Loading details") and select(2,UF.activity())=="wait")
+check("pending rows join the final step",UF.activity():find("Finishing up") and select(2,UF.activity())=="work")
 fire("REPLICATE_ITEM_LIST_UPDATE")
 advance(2)
 check("only incomplete rows are retried; one data request per ID per pass",
@@ -715,7 +715,7 @@ local function logged(eventName, detail)
 end
 check("saved logs retain legacy entries and correlate the snapshot and comparison",
     logged("Previous version entry") and logged("[session=1 visit=1 scan=2] Snapshot saved","auctions=5") and
-    logged("[session=1 visit=1 scan=2 rank=3] Comparison completed","upgrades=2"))
+    logged("[session=1 visit=1 scan=2 rank=2] Comparison completed","upgrades=2"))
 check("logs show waits, reasons for incomplete rows, retries and cancellation",
     logged("Snapshot still pending") and logged("Snapshot read pass completed","missingLink=1") and
     logged("Snapshot retry scheduled") and logged("Scan cancellation requested","Auction House closed"))
@@ -834,8 +834,8 @@ do
     check("a scan missing at most 5% of auctions settles and is saved",
         not UF.busy and UF.db.cache.settled and UF.db.cache.missing==3 and UF.db.cache.prices.band1 and
         logged("Snapshot read settled","unavailable=3") and logged("Snapshot saved","unavailable=3"))
-    check("settled scans report unavailable auctions",
-        UF.activity():find("3 auctions couldn't load",1,true) and select(2,UF.activity())=="warning")
+    check("a settled scan ends in one clear result",
+        UF.activity():find("^Found %d+ upgrades") and select(2,UF.activity())=="success" and not UF.loading())
     before = stuckReads
     advance(120)
     fire("AUCTION_HOUSE_CLOSED")
@@ -886,6 +886,49 @@ do
     auctions[7]={link="future",price=1}
     UF.scan()
     fire("REPLICATE_ITEM_LIST_UPDATE")
+end
+
+-- Replay a visit where thousands of Auctionator's old items never load.
+do
+    local info, exists, load = C_Item.GetItemInfo,C_Item.DoesItemExistByID,C_Item.RequestLoadItemDataByID
+    local saved = UF.db.cache
+    C_Item.GetItemInfo=function(link) if not link:find("dead",1,true) then return info(link) end end
+    saved.prices.dead1,saved.prices.dead2 = 10,20
+    UF.rank()
+    local seen, order, last, backwards = {}, {}, 0, false
+    for _=1,400 do
+        advance(.1)
+        local message,_,started,fraction = UF.activity()
+        if not seen[message] then seen[message]=true order[#order+1]=message
+        elseif order[#order]~=message then backwards=true end
+        if started then
+            if (fraction or 0) < last then backwards=true end
+            last = fraction or 0
+        end
+    end
+    check("items that never load stop holding up the comparison",not UF.loading() and UF.unresolved==2)
+    check("status only moves forward and the bar never resets",not backwards and #order==2 and
+        order[1]:find("Finishing up") and order[2]:find("^Found"))
+    UF.rank()
+    advance(0)
+    check("later comparisons do not wait for them again",not UF.loading() and UF.unresolved==2)
+    C_Item.GetItemInfo=info
+    UF.rank()
+    advance(0)
+    check("an item that loads later is used again",not UF.loading() and UF.unresolved==0)
+
+    C_Item.GetItemInfo=function(link) if not link:find("gone",1,true) then return info(link) end end
+    C_Item.RequestLoadItemDataByID=function() end
+    saved.prices.gone1=10
+    UF.rank()
+    fire("ITEM_DATA_LOAD_RESULT",123,false)
+    advance(1.5)
+    check("a failed load response ends the wait after one retry",not UF.loading() and UF.unresolved==1)
+    fire("ITEM_DATA_LOAD_RESULT",123,true)
+    saved.prices.dead1,saved.prices.dead2,saved.prices.gone1 = nil,nil,nil
+    C_Item.GetItemInfo,C_Item.DoesItemExistByID,C_Item.RequestLoadItemDataByID=info,exists,load
+    UF.rank()
+    advance(0)
 end
 
 -- Exercise the actual window entry points with the legacy coin global absent.
@@ -941,6 +984,7 @@ C_CurrencyInfo={GetCoinTextureString=function(amount)
 end}
 GetCoinTextureString=nil
 fire("AUCTION_HOUSE_CLOSED")
+loadModule("Game")
 loadModule("Window")
 UF.db.gold=0
 fire("AUCTION_HOUSE_SHOW")
@@ -979,7 +1023,8 @@ check("gear changes in Buy update comparisons before returning",updated~=origina
 UF.db.gold=1
 UF.draw()
 local pendingPlan=UF.shoppingPlan(10000)
-check("plan calculation shows activity",UF.activity()=="Building your shopping plan…")
+check("plan calculation shows beside the budget, not as another status",
+    texts["Building your plan…"] and UF.activity():find("^Found"))
 SlashCmdList.UPGRADEFINDER("")
 SlashCmdList.UPGRADEFINDER("")
 check("switching tabs leaves an in-progress plan intact",
@@ -1011,8 +1056,8 @@ do
     debugprofilestop=nil
     UF.rank()
     debugprofilestop=clock
-    check("comparison shows stage, formatted counts, percentage and timer",
-        texts["Scoring gear for Mage…"] and texts["50 / 1,101    4%    0.0s"])
+    check("comparison shows one step, percentage and timer",
+        texts["Checking for upgrades…"] and texts["4%  •  0s"])
     advance(0)
     advance(910)
     UF.scan()
@@ -1020,7 +1065,7 @@ do
     for frame,handlers in pairs(scripts) do
         if handlers.OnUpdate then handlers.OnUpdate(frame,.1) end
     end
-    check("status ticks during server wait",texts["2.0s"] and texts["Waiting for the Auction House to respond…"])
+    check("status ticks during server wait",texts["2s"] and texts["Scanning the Auction House…"])
     UF.cancel()
     check("cancelling clears active progress",texts["Scan cancelled — still showing your previous results."] and select(3,UF.activity())==nil)
     local profileButton
@@ -1055,6 +1100,124 @@ do
     advance(0)
     check("selecting Auto restores automatic profile tracking",
         UF.db.profile=="Mage" and not UF.db.manualProfile)
+
+    -- The list on screen must hold still while item details keep arriving.
+    do
+        local info, prices = C_Item.GetItemInfo, UF.db.cache.prices
+        local available = 0
+        C_Item.GetItemInfo=function(link)
+            local n = tonumber(link:match("^late(%d+)"))
+            if n and n > available then return end
+            return info(link)
+        end
+        for i=1,40 do prices["late"..i]=91-i end
+        local function visibleList()
+            local rows = {}
+            for btn,handlers in pairs(scripts) do
+                if handlers.OnClick and rawget(btn,"data") and btn:IsShown() then rows[#rows+1]=btn.data.link end
+            end
+            table.sort(rows)
+            return table.concat(rows,",")
+        end
+        local function countChanges(start)
+            local changes, blanks, previous = 0, 0, visibleList()
+            start()
+            for i=1,300 do
+                available = math.floor(i/3)
+                advance(.1)
+                UF.draw()
+                local now = visibleList()
+                if now ~= previous then changes, previous = changes+1, now end
+                if now == "" then blanks = blanks+1 end
+            end
+            assert(not UF.loading(),"comparison should have finished")
+            return changes, blanks
+        end
+        UF.db.sortKey,UF.db.sortAsc = "price",true
+        UF.draw()
+        local changes, blanks = countChanges(function() UF.rank("equipment changed") UF.draw() end)
+        check("the list never blanks and changes at most twice while details load",changes<=2 and blanks==0)
+        for i=1,40 do prices["late"..i]=nil prices["late"..(i+2000)]=91-i end
+        C_Item.GetItemInfo=function(link)
+            local n = tonumber(link:match("^late(%d+)"))
+            if n and n-2000 > available then return end
+            return info(link)
+        end
+        available = 0
+        UF.db.gold = 1
+        UF.rank()
+        UF.draw()
+        advance(0)
+        UF.draw()
+        changes, blanks = countChanges(function() end)
+        check("the budget plan never blanks and changes at most twice while details load",changes<=2 and blanks==0)
+        for i=2001,2040 do prices["late"..i]=nil end
+        C_Item.GetItemInfo=info
+        UF.db.gold = 0
+        UF.db.sortKey,UF.db.sortAsc = "gain",false
+        UF.rank()
+        advance(0)
+        UF.draw()
+    end
+
+    -- Leaving the tab during a scan, and the optional game.
+    do
+        local printed, realPrint = {}, print
+        print = function(text) printed[#printed+1] = text end
+        advance(910)
+        UF.scan()
+        SlashCmdList.UPGRADEFINDER("")
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        advance(60)
+        local away = #printed
+        SlashCmdList.UPGRADEFINDER("")
+        advance(910)
+        UF.scan()
+        local game, play = frames.UpgradeFinderGame
+        for btn in pairs(scripts) do
+            if rawget(btn,"text")=="Play Flappy Gryphon" and btn:IsShown() then play = btn end
+        end
+        local hiddenBefore = not game:IsShown()
+        scripts[play].OnClick(play)
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        advance(60)
+        UF.draw()
+        print = realPrint
+        check("a scan finishes on another tab and reports once in chat",away==1 and printed[1]:find("found %d+ upgrade"))
+        check("no chat message while the finder is open",#printed==1 and not UF.loading())
+        check("the game is optional and results never close it",hiddenBefore and game:IsShown() and texts["Scan finished!"])
+        -- Fly with simple reflexes: flap whenever the gryphon sinks low in the gap.
+        game.GetWidth,game.GetHeight = function() return 770 end,function() return 400 end
+        local state, click = game.state, scripts[game].OnMouseDown
+        local function fly(seconds, pilot)
+            for _=1,seconds*60 do
+                if pilot and state.phase=="flying" then
+                    local goal = 180
+                    for _,pillar in ipairs(state.pillars) do
+                        if pillar.x+46 > 95 then goal = pillar.top+pillar.gap-48 break end
+                    end
+                    if state.y > goal and state.speed > 0 then click(game) end
+                end
+                scripts[game].OnUpdate(game,1/60)
+            end
+        end
+        game.play()
+        fly(5)
+        check("the gryphon waits for the first click",state.phase=="ready")
+        click(game)
+        fly(120,true)
+        check("every gap can be flown through, even at top speed",state.phase=="flying" and state.score>=60)
+        local reached = state.score
+        fly(3)
+        check("crashing ends the round and saves the best score",state.phase=="crashed" and
+            UF.db.flightBest>=reached and texts["New best: " .. UF.db.flightBest .. "!\nClick to fly again"])
+        click(game)
+        check("clicking after a crash starts over",state.phase=="ready" and state.score==0)
+        for btn,handlers in pairs(scripts) do
+            if rawget(btn,"text")=="Show results" then handlers.OnClick(btn) break end
+        end
+        check("closing the game returns to the results",not game:IsShown() and UF.visible())
+    end
 
     -- Test Budget Clear button
     UF.db.gold = 2

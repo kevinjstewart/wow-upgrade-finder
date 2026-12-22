@@ -8,7 +8,7 @@ Install **Upgrade Finder** via [WowUp](https://wowup.io), or copy the `UpgradeFi
 
 ## How it works
 
-- **Live scan progress:** The status bar tracks server wait time, auction scan progress, and gear scoring. When finished, it shows how many upgrades were found, how long it took, and when a fresh scan is ready. Orange text alerts you if prices are outdated or some auctions couldn’t load.
+- **Live scan progress:** One progress bar moves through three steps: scanning the Auction House, checking for upgrades, and finishing up. The list stays still while you browse: it fills in once when the first full comparison is ready, and updates once more when everything has loaded. When finished, the status line shows how many were found, how long it took, and when a fresh scan is ready. Orange text alerts you if prices are outdated, and the footer notes anything that couldn’t be checked.
 - **Browse & compare:** Hover any item to see what it replaces, its upgrade score, percentage gain, and score per gold. **Left-click** to jump straight to Blizzard’s **Buy** tab pre-filled with that item’s name, **Shift-click** to link it in chat, **Ctrl-click** to preview it in the Dressing Room, or **Right-click** to hide it for this visit (with a one-click **Restore** button). When you switch back from **Buy** during the same visit, your scroll position and selected item stay right where you left them—and any gear you equip updates the list automatically.
 - **Filter & search:** Narrow the list by slot category (**Weapons**, **Armor**, **Jewelry & Trinkets**) or individual gear slot, or type in the search box to filter by item name.
 - **Character profiles:** **Profile** automatically matches your class, level (1–59), and active talent tree. If your class has multiple leveling profiles, click **Profile** to open the dropdown and choose one—or pick **Auto (from talents)** to return to automatic tracking.
@@ -23,9 +23,9 @@ Install **Upgrade Finder** via [WowUp](https://wowup.io), or copy the `UpgradeFi
 
 If you don’t have a saved scan—or your saved scan is outdated and from an earlier day—Upgrade Finder can display **Auctionator estimates** from realm history up to 7 days old (as long as they cover at least half as many items as your saved scan). Estimates never overwrite your saved scan or trigger a cooldown; click **Scan market** anytime for exact live listings and two-copy ring/trinket pricing.
 
-While a scan runs, upgrades appear progressively and a **Draft plan** updates automatically as more item details load. You can browse the **Buy** tab while it finishes, or click **Cancel scan** to discard in-progress results and restore your previous saved prices.
+While a scan runs, you can browse the first full set of upgrades and a **Draft plan**, and both update once more when the scan finishes. You can use the other Auction House tabs while it finishes (a chat message tells you when it’s done), play a round of **Flappy Gryphon** in the finder, or click **Cancel scan** to discard in-progress results and restore your previous saved prices.
 
-If some auction listings fail to load from the server, Upgrade Finder retries automatically with backoff. Once retries stall with 5% or fewer auctions missing, the scan finishes and saves, noting how many auctions couldn’t load. If more than 5% remain missing when the 15-minute snapshot expires, your previous saved prices are kept intact. Always double-check live buyouts on the **Buy** tab before purchasing.
+If some auction listings fail to load from the server, Upgrade Finder retries automatically with backoff. Once retries stall with 5% or fewer auctions missing, the scan finishes and saves, noting how many auctions couldn’t load. Items whose details never load are skipped the same way, and later comparisons in the same session try them once without waiting. If more than 5% remain missing when the 15-minute snapshot expires, your previous saved prices are kept intact. Always double-check live buyouts on the **Buy** tab before purchasing.
 
 ## Troubleshooting
 

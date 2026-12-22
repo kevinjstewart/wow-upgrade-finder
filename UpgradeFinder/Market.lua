@@ -2,7 +2,7 @@ local addon, UF = ...
 local AH, item = C_AuctionHouse, C_Item
 local lifetime = 900
 local events = CreateFrame("Frame")
-local job, visit, ranking, marketOpened
+local job, visit, ranking, marketOpened, previewLoad, flow, estimates
 local cancelledAuctionatorStamp, cancelledSnapshot
 local db
 local market, plan, snapshot, duplicateEvents
@@ -60,7 +60,8 @@ local function showRows(rows, context, reason)
         log(context,"Upgrades shown","%d -> %d (%s)",before,after,reason)
     end
 end
-UF.status = "Click Scan market to find gear upgrades."
+UF.idleStatus = "Click Scan market to find gear upgrades."
+UF.status = UF.idleStatus
 
 function UF.currentContext()
     return job and job.context or ranking and ranking.context or market and market.context or visit
@@ -93,6 +94,23 @@ local function schedule(state, delay, callback)
     C_Timer.After(delay,resume)
 end
 
+-- Finish sooner when the client has frames to spare. Start at 2 ms per frame,
+-- grow only while the frame rate holds, and back off as soon as it dips or the
+-- player leaves the finder.
+local budget = 2
+local function frameBudget()
+    local fps = GetFramerate and GetFramerate() or 0
+    if not UF.visible or not UF.visible() then budget = 2
+    elseif fps >= 55 then budget = math.min(6,budget+.25)
+    elseif fps < 50 then budget = math.max(2,budget-1) end
+    return budget
+end
+
+-- Items the client reported it cannot load, and links that never loaded in an
+-- earlier comparison. Each new comparison still tries them once, but does not
+-- wait for them again.
+local failed, stubborn = {}, {}
+
 local function requestData(ids,id)
     if not id or id <= 0 or ids[id] then return false end
     ids[id] = true
@@ -101,59 +119,89 @@ local function requestData(ids,id)
         item.RequestLoadItemDataByID(id)
         return true
     end
+    if item.DoesItemExistByID and not item.DoesItemExistByID(id) then failed[id] = true end
     return false
 end
 
-local notice
-local function status(message, context, tone)
-    UF.status = message
-    if job and context == job.context and not tone then
-        job.message = message
-    else
-        notice = tone or "error"
-    end
+-- Notices report how something ended. Progress never goes through here: the
+-- status line derives it from the work that is actually running.
+local notice, noticeExpires
+local function status(message, context, tone, duration)
+    UF.status, notice = message, tone or "error"
+    noticeExpires = duration and GetTime()+duration
     UF.draw(context)
 end
 
 function UF.warn(message)
-    status(message, UF.currentContext(), "warning")
+    status(message, UF.currentContext(), "warning", 6)
 end
 
--- The window samples these counters without rebuilding the item list.
+-- The scan continues on other Auction House tabs, where the status line can't
+-- be seen. Say in chat when it is over.
+local function tellAway(message)
+    if visit and not UF.loading() and not UF.visible() then print("Upgrade Finder: " .. message) end
+end
+
+function UF.loading()
+    return job ~= nil or ranking ~= nil or previewLoad ~= nil
+end
+
+-- Everything from a click (or opening the tab) to the final list is one flow
+-- with three steps. Retries and rechecks happen inside a step, so neither the
+-- step nor the progress bar ever moves backwards.
+local steps = {
+    "Scanning the Auction House…",
+    "Checking for upgrades…",
+    "Finishing up — loading the last item details…",
+}
+local function flowState()
+    if not UF.loading() then flow = nil return end
+    flow = flow or {step=1,started=job and job.started or ranking and ranking.since or previewLoad.started}
+    flow.scan = flow.scan or job ~= nil or UF.draft ~= nil
+    local step, fraction
+    if job and (job.pass or 1) == 1 then
+        step = 1
+        if job.pass and job.total > 0 then fraction = job.read/job.total*.5 end
+    else
+        step = (previewLoad or ranking and ranking.pass == 1) and 2 or 3
+        if ranking and ranking.initial > 0 then
+            fraction = ranking.resolved/ranking.initial
+            if flow.scan then fraction = .5+fraction*.5 end
+        end
+    end
+    flow.step = math.max(flow.step,step)
+    if fraction then flow.fraction = math.max(flow.fraction or 0,math.min(fraction,.99)) end
+    return flow
+end
+
+-- What the window needs to keep its list still: the running flow (nil when
+-- everything is final), whether that flow has a full first list worth showing,
+-- and whether the rows on screen still match the current character.
+function UF.listState()
+    local current = flowState()
+    return current, current ~= nil and current.ready == true, market ~= nil
+end
+
+-- The window samples this without rebuilding the item list. Returns the
+-- message and tone, plus a start time and known fraction while work is running.
 function UF.activity()
-    if job then
-        if job.stage == "read auctions" then
-            return job.pass > 1 and "Checking remaining auctions…" or "Scanning the Auction House…",
-                "work", job.started, job.read, job.total
-        end
-        return job.message, "wait", job.started
-    end
-    if ranking then
-        if ranking.pass > 1 and ranking.checked == 0 then
-            return ("Loading item details (%d left)…"):format(ranking.total), "wait", ranking.since
-        end
-        local label = ranking.pass > 1 and "Finishing gear check…" or "Scoring gear for " .. UF.profileLabel .. "…"
-        return label, "work", ranking.since, ranking.checked, ranking.total
-    end
-    if plan and not plan.ready then return "Building your shopping plan…", "work", plan.started end
+    local current = flowState()
+    if current then return steps[current.step], "work", current.started, current.fraction end
+    if notice and noticeExpires and GetTime() >= noticeExpires then notice = nil end
     if notice then return UF.status, notice end
     if market then
         local count = #UF.rows
         local result = count == 0 and "No upgrades found" or ("Found %d upgrade%s"):format(count, count == 1 and "" or "s")
         if market.elapsed then result = result .. (" in %.1fs"):format(market.elapsed) end
         local cache = UF.currentPrices()
-        if UF.unresolved > 0 then
-            return result .. ("  •  %d %s couldn't be scored"):format(UF.unresolved, UF.unresolved == 1 and "item" or "items"), "warning"
-        elseif cache and (cache.missing or 0) > 0 then
-            return result .. ("  •  %d %s couldn't load"):format(cache.missing, cache.missing == 1 and "auction" or "auctions"), "warning"
-        elseif UF.preview then
-            return result .. "  •  Using Auctionator estimates", "wait"
+        if UF.preview then
+            return result .. "  •  Using Auctionator estimates", "success"
         elseif cache and time()-cache.at >= lifetime then
             return result .. "  •  Prices may be outdated", "warning"
         end
         return result, "success"
     end
-    return UF.status, "idle"
+    return UF.idleStatus, "idle"
 end
 
 function UF.scanCooldown()
@@ -354,14 +402,16 @@ function UF.rank(reason, level, parent, scanStarted)
     stopRanking(reason)
     if not keep then stopPlan(reason) end
     local cache = UF.currentPrices()
-    local current = {context=UF.context(parent or (cache and cache.context) or visit,"rank"),started=GetTime(),pass=1,checked=0,total=0}
+    local current = {context=UF.context(parent or (cache and cache.context) or visit,"rank"),started=GetTime(),pass=1,checked=0,total=0,
+        initial=0,resolved=0,stalled=0}
     local context = current.context
+    if not keep and not job and not UF.draft then flow = nil end
     current.since = scanStarted or current.started
     current.ids = {}
     local expires = current.started + lifetime
     if UF.draft then
         expires = current.started + math.max(0,cache.at+lifetime-time())
-        UF.busy = job ~= nil or cache.missing == 0
+        UF.busy = job ~= nil or cache.missing == 0 or cache.settled == true
     end
     notice = nil
     ranking, UF.ranking = current, cache ~= nil
@@ -374,6 +424,7 @@ function UF.rank(reason, level, parent, scanStarted)
     local model, playerLevel, dual
     local todo, rows, candidates = {}, {}, {}
     local cursor, pending, results = 1, {}, {}
+    local skipped = 0
     local gear, link
     local stage = "prepare"
     local nextProgress = GetTime()+2
@@ -452,16 +503,24 @@ function UF.rank(reason, level, parent, scanStarted)
         end
         stage = "score items"
         -- The frame deadline limits each batch. Without a clock, take 50.
-        local deadline = debugprofilestop and debugprofilestop() + 2
+        local deadline = debugprofilestop and debugprofilestop() + frameBudget()
         local last = deadline and #todo or math.min(cursor+49, #todo)
         while cursor <= last do
             link = todo[cursor]
             local resolved, result = evaluate(link)
             results[result] = (results[result] or 0)+1
-            if not resolved then
+            if resolved then
+                stubborn[link] = nil
+            elseif result == "equippedStats" then
                 pending[#pending+1] = link
-                if result ~= "equippedStats" then
-                    requestData(current.ids,item.GetItemInfoInstant(link) or tonumber(link:match("item:(%d+)")))
+            else
+                local id = item.GetItemInfoInstant(link) or tonumber(link:match("item:(%d+)"))
+                requestData(current.ids,id)
+                if stubborn[link] or (current.pass > 1 and failed[id]) then
+                    stubborn[link] = true
+                    skipped = skipped+1
+                else
+                    pending[#pending+1] = link
                 end
             end
             cursor = cursor+1
@@ -469,6 +528,7 @@ function UF.rank(reason, level, parent, scanStarted)
         end
         link = nil
         current.checked = cursor-1
+        current.resolved = current.initial-#pending-(#todo-current.checked)
         if cursor <= #todo then
             if GetTime() >= nextProgress then
                 nextProgress = GetTime()+2
@@ -489,7 +549,7 @@ function UF.rank(reason, level, parent, scanStarted)
             results.stats or 0,results.equippedStats or 0)
         -- A running plan must never see candidates appended by a later pass.
         stage = "publish results"
-        UF.unresolved = #pending
+        UF.unresolved = #pending+skipped
         if current.pass == 1 or #pending < #todo then
             publishRows()
             stopPlan("comparison updated")
@@ -499,9 +559,18 @@ function UF.rank(reason, level, parent, scanStarted)
                 for i,offer in ipairs(candidates) do offers[i] = offer end
             end
             market = {candidates=offers,gear=gear,context=context}
+            -- Without every worn item's score, most upgrades are still absent.
+            if #UF.rows > 0 and not results.equippedStats then flowState().ready = true end
         end
-        if #pending > 0 and GetTime() < expires then
-            local delay = math.max(0,math.min(current.pass <= 4 and current.pass or 30, expires-GetTime()))
+        -- Some items never load, mostly old ones in Auctionator's history. Once
+        -- two passes in a row recover under 1%, finish with what is known. An
+        -- unread equipped item affects every comparison, so keep waiting for it.
+        if current.pass > 1 then
+            current.stalled = #todo-#pending < math.max(1,#todo*.01) and current.stalled+1 or 0
+        end
+        local settled = #pending > 0 and current.pass >= 6 and current.stalled >= 2 and not results.equippedStats
+        if #pending > 0 and not settled and GetTime() < expires then
+            local delay = math.max(0,math.min(current.pass <= 4 and current.pass or 10, expires-GetTime()))
             todo, pending, cursor, results, gear = pending, {}, 1, {}, nil
             current.pass, current.checked, current.total = current.pass+1,0,#todo
             progress(context,"Comparison retry scheduled","pass=%d variants=%d delay=%.1fs sample=%s",
@@ -510,13 +579,23 @@ function UF.rank(reason, level, parent, scanStarted)
             UF.draw(context)
             return
         end
-        if #pending == 0 then commitDraft(cache)
-        elseif UF.draft then UF.busy = job ~= nil end
+        if #pending == 0 or settled then commitDraft(cache) end
+        if UF.draft then UF.busy = job ~= nil end
+        if settled then
+            for _,late in ipairs(pending) do stubborn[late] = true end
+        end
+        market.settled = settled or skipped > 0
         market.elapsed = scanStarted and GetTime()-scanStarted
         ranking, UF.ranking = nil,false
-        log(context,"Comparison completed","upgrades=%d candidates=%d unresolved=%d passes=%d elapsed=%.3fs",
-            #UF.rows,#candidates,#pending,current.pass,GetTime()-current.started)
+        log(context,"Comparison completed","upgrades=%d candidates=%d unresolved=%d settled=%s passes=%d elapsed=%.3fs",
+            #UF.rows,#candidates,UF.unresolved,tostring(market.settled),current.pass,GetTime()-current.started)
         UF.draw(context)
+        if scanStarted or GetTime()-current.started >= 5 then
+            local count = #UF.rows
+            tellAway(count == 0 and "finished. No upgrades found." or
+                ("found %d upgrade%s. Open the Upgrade Finder tab to see %s."):format(
+                    count,count == 1 and "" or "s",count == 1 and "it" or "them"))
+        end
     end
     local function run(work)
         local ok, trace = xpcall(work,UF.trace)
@@ -552,7 +631,7 @@ function UF.rank(reason, level, parent, scanStarted)
             or (IsPlayerSpell and IsPlayerSpell(674)) or (IsSpellKnown and IsSpellKnown(674))
         useCache(table.concat({select(2,UnitClass("player")),UF.profileLabel,playerLevel,tostring(not not dual)},":"))
         for priceLink in pairs(cache.prices) do todo[#todo+1] = priceLink end
-        current.total = #todo
+        current.total, current.initial = #todo,#todo
         log(context,"Comparison input","profile=%s level=%d dualWield=%s variants=%d snapshotAge=%ds",
             UF.profileLabel,playerLevel,tostring(not not dual),#todo,time()-cache.at)
         if visit then rankBatch() end
@@ -582,6 +661,7 @@ local function endJob(current, outcome, message, trace)
     if summary then log(current.context,"Snapshot recovery summary","%s",summary) end
     local tone = outcome == "Scan failed" and "error" or "warning"
     status(message,current.context,tone)
+    if outcome == "Scan failed" or outcome == "Scan stopped" then tellAway(message) end
 end
 
 function UF.cancel(reason)
@@ -675,8 +755,9 @@ local function collect(current, stamp, total)
     local function step()
         local limit = retryRows and #retryRows or total
         current.stage = "read auctions"
-        local deadline = debugprofilestop and debugprofilestop()+2
-        local stop = math.min(cursor+(deadline and 1000 or 500),limit)
+        local slice = frameBudget()
+        local deadline = debugprofilestop and debugprofilestop()+slice
+        local stop = math.min(cursor+(deadline and 500*slice or 500),limit)
         while cursor < stop do
             rowIndex = retryRows and retryRows[cursor+1] or cursor
             local result = readRow(rowIndex)
@@ -708,13 +789,13 @@ local function collect(current, stamp, total)
         UF.preview, UF.draft = nil,draft
         if #pending > 0 then
             -- Some listings never load. A retry pass that recovers under 1%
-            -- of its rows has stalled. After the backoff schedule and two
-            -- stalled passes, keep the scan if at most 5% of it is missing.
+            -- of its rows has stalled. After four retries, the last two of them
+            -- stalled, keep the scan if at most 5% of it is missing.
             if retryRows then
                 local recovered = #retryRows-#pending
                 stalled = recovered < math.max(1,#retryRows*.01) and stalled+1 or 0
             end
-            if stalled >= 2 and attempt >= #retryDelays and #pending <= total*.05 then
+            if stalled >= 2 and attempt >= 4 and #pending <= total*.05 then
                 draft.settled = true
                 log(context,"Snapshot read settled","pass=%d auctions=%d unavailable=%d recovered=%d",
                     current.pass,total,#pending,initialMissing-#pending)
@@ -738,10 +819,10 @@ local function collect(current, stamp, total)
             current.ids = requested
             retryRows, pending, requested, cursor, counts = pending, {}, {}, 0, {}
             current.stage, current.pass, current.read, current.total = "wait for row details",attempt+1,0,#retryRows
-            local delay = math.min(retryDelays[attempt] or 30,remaining)
+            local delay = math.min(retryDelays[attempt] or (#retryRows <= total*.05 and 10 or 30),remaining)
             progress(context,"Snapshot retry scheduled","pass=%d rows=%d delay=%.1fs stalled=%d sampleIndex=%d itemID=%s",
                 current.pass,#retryRows,delay,stalled,retryRows[1],tostring(sampleID))
-            status(("Loading details for %d auctions…"):format(#retryRows),context)
+            UF.draw(context)
             return delay
         end
         log(context,"Snapshot read completed","at=%d auctions=%d variants=%d recovered=%d",
@@ -763,7 +844,7 @@ local function collect(current, stamp, total)
         end
     end
     log(context,"Snapshot read started","at=%d auctions=%d",stamp,total)
-    status("Scanning the Auction House…",context)
+    UF.draw(context)
     batch()
 end
 
@@ -785,46 +866,75 @@ function UF.openMarket()
     if refresh then
         marketOpened = true
         UF.preview = nil
-        UF.rank("finder shown")
-    elseif not ranking and (UF.preview or db.cache) and (not market or UF.unresolved > 0) then
+    elseif not ranking and not previewLoad and (UF.preview or db.cache) and
+        (not market or (UF.unresolved > 0 and not market.settled)) then
         UF.rank("retry comparison")
+    end
+    local function showSaved()
+        if refresh then UF.rank("finder shown") end
     end
     local stamp = auctionatorStamp()
     if stamp and stamp ~= cancelledSnapshot and time()-stamp < lifetime and not job and (not db.cache or db.cache.at < stamp) and
         AH.GetNumReplicateItems() > 0 then
+        showSaved()
         UF.scan("Auctionator scan is newer than saved prices")
         return
     end
     if refresh and not job and db.received and UF.scanCooldown() > 0 and
         (not db.cache or db.cache.at < db.received or ((db.cache.missing or 0) > 0 and not db.cache.settled)) and
         db.received ~= cancelledSnapshot and not cancelledAuctionatorStamp and AH.GetNumReplicateItems() > 0 then
+        showSaved()
         UF.scan("resume an unsaved snapshot from the last 15 minutes")
         return
     end
     if not refresh then return end
     local opened, saved = visit, db.cache
+    -- Reuse estimates read in the last 15 minutes, unless Auctionator has
+    -- finished a full scan since.
+    local known = estimates
+    if known and known.saved == saved and known.stamp == stamp and
+        time()-known.read < lifetime and time() < known.preview.expires then
+        UF.preview = known.preview
+        log(opened,"Reusing Auctionator estimates","items=%d",known.preview.items)
+        UF.rank("Auctionator estimates")
+        return
+    end
     local ok, read, why = pcall(UF.auctionatorReader,saved)
     if not ok then
         log(opened,"Auctionator cache unavailable","%s",tostring(read))
+        showSaved()
         return
     elseif not read then
         log(opened,"Auctionator estimates skipped","reason=%s saved=%s",why or "unknown",describePrices(saved))
+        showSaved()
         return
     end
+    -- Choose the price source before comparing anything, so the list is not
+    -- built from saved prices and then thrown away for estimates.
+    previewLoad = {started=GetTime()}
     local function batch()
-        if not opened or visit ~= opened or UF.draft or db.cache ~= saved then return end
+        if not opened or visit ~= opened then return end
+        if UF.draft or db.cache ~= saved then
+            previewLoad = nil
+            UF.draw(opened)
+            return
+        end
         local success, done, preview, note = pcall(read)
+        if not success or done then previewLoad = nil end
         if not success then
             log(opened,"Auctionator cache unavailable","%s",tostring(done))
+            showSaved()
         elseif not done then
             C_Timer.After(0,batch)
         elseif preview then
             UF.preview = preview
+            estimates = {preview=preview,saved=saved,stamp=stamp,read=time()}
             log(opened,"Using Auctionator estimates","items=%d variants=%d newestDay=-%d oldestDay=-%d instead of %s",
                 preview.items,preview.variants,preview.newestAge,preview.oldestAge,describePrices(saved))
             UF.rank("Auctionator estimates")
         else
             log(opened,"Auctionator estimates skipped","reason=%s saved=%s",note or "unknown",describePrices(saved))
+            showSaved()
         end
     end
     batch()
@@ -841,7 +951,7 @@ function UF.scan(reason)
     cancelledAuctionatorStamp, cancelledSnapshot = nil,nil
     local context = UF.context(visit,"scan")
     local current = {context=context,started=GetTime(),stage="select snapshot"}
-    job, UF.busy = current, true
+    job, UF.busy, flow = current,true,nil
     log(context,"Scan started","reason=%s saved=%s lastReceived=%s",reason or "scan button",describePrices(db.cache),tostring(db.received))
     local function run(work)
         local ok, trace = xpcall(work,UF.trace)
@@ -864,7 +974,7 @@ function UF.scan(reason)
             return
         end
         current.stage = "request snapshot"
-        status("Waiting for the Auction House to respond…",context)
+        UF.draw(context)
         log(context,"Requesting snapshot","throttledPolls=%d wait=%.3fs",polls,GetTime()-current.started)
         AH.ReplicateItems()
         if job ~= current or current.stage ~= "request snapshot" then return end
@@ -873,7 +983,6 @@ function UF.scan(reason)
         C_Timer.After(45,function()
             if job == current and current.stage == "wait for snapshot" then
                 log(context,"Snapshot still pending","elapsed=%.3fs",GetTime()-current.started)
-                status("Still waiting on the server — feel free to keep browsing or cancel.",context)
             end
         end)
     end
@@ -892,7 +1001,7 @@ function UF.scan(reason)
             if frame and frame.inProgress and (total == 0 or
                 (frame.IsEventRegistered and frame:IsEventRegistered("REPLICATE_ITEM_LIST_UPDATE"))) then
                 current.stage = "wait for snapshot"
-                status("Waiting for Auctionator's scan to finish…",context)
+                UF.draw(context)
                 return
             end
             if total > 0 then
@@ -924,12 +1033,12 @@ function UF.scan(reason)
             return
         end
         current.stage = "wait for throttle"
-        status("Connecting to the Auction House…",context)
+        UF.draw(context)
         requestSnapshot()
     end)
 end
 
-local function onEvent(event, name)
+local function onEvent(event, name, success)
     if event == "ADDON_LOADED" then
         if name ~= addon then return end
         UpgradeFinderDB = UpgradeFinderDB or {}
@@ -947,6 +1056,15 @@ local function onEvent(event, name)
         visit = visit or UF.context(nil,"visit")
         duplicateEvents = 0
         log(visit,"Auction House opened")
+        -- Every comparison needs the stats of worn gear. Load them while the
+        -- player is still on another tab.
+        for slot = 1,18 do
+            local link = GetInventoryItemLink("player",slot)
+            if link then
+                requestData({},item.GetItemInfoInstant(link))
+                item.GetItemStats(link)
+            end
+        end
         UF.enter()
     elseif event == "AUCTION_HOUSE_CLOSED" then
         log(visit,"Auction House closed","duplicateSnapshotEvents=%d",duplicateEvents or 0)
@@ -955,9 +1073,10 @@ local function onEvent(event, name)
         stopPlan("Auction House closed")
         UF.preview = nil
         UF.ignored, UF.ignoredCount, ignoreVersion = {}, 0, 0
-        visit, market, snapshot, marketOpened = nil,nil,nil,nil
+        visit, market, snapshot, marketOpened, previewLoad, flow = nil,nil,nil,nil,nil,nil
         UF.leave()
     elseif event == "ITEM_DATA_LOAD_RESULT" or event == "GET_ITEM_INFO_RECEIVED" then
+        if name then failed[name] = success == false or nil end
         if job and job.wake then job.wake(name) end
         if ranking and ranking.wake then ranking.wake(name) end
     elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
@@ -1027,8 +1146,8 @@ local function onEvent(event, name)
     end
 end
 
-events:SetScript("OnEvent", function(_, event, name)
-    local ok, trace = xpcall(function() onEvent(event,name) end,UF.trace)
+events:SetScript("OnEvent", function(_, event, name, success)
+    local ok, trace = xpcall(function() onEvent(event,name,success) end,UF.trace)
     if not ok then
         log(UF.currentContext(),"Event failed","event=%s\n%s",event,trace)
         if job and event == "REPLICATE_ITEM_LIST_UPDATE" then

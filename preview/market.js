@@ -87,19 +87,17 @@ function renderStatus() {
   let detail = left ? `Fresh scan in ${Math.floor(left / 60)}m ${String(left % 60).padStart(2, '0')}s` : '';
   if (state.scanTimer) {
     const seconds = (Date.now() - state.started) / 1000;
-    stage = 'Waiting for the Auction House to respond…';
-    tone = 'wait';
-    detail = seconds.toFixed(1) + 's';
+    stage = 'Scanning the Auction House…';
+    tone = 'work';
+    detail = Math.floor(seconds) + 's';
     if (seconds < 1) {
       progress.removeAttribute('value');
     } else {
-      tone = 'work';
-      const reading = seconds < 3;
-      const profileName = get('profile').selectedOptions[0].textContent.replace(/^Auto \(|\) ·.*| ·.*/g, '');
-      stage = reading ? 'Scanning the Auction House…' : `Scoring gear for ${profileName}…`;
-      progress.max = listings.length;
-      progress.value = Math.floor((seconds - (reading ? 1 : 3)) / 2 * listings.length);
-      detail = `${progress.value} / ${progress.max}　${Math.floor(progress.position * 100)}%　${detail}`;
+      if (seconds >= 3) stage = 'Checking for upgrades…';
+      if (seconds >= 4.5) stage = 'Finishing up — loading the last item details…';
+      progress.max = 100;
+      progress.value = Math.min(99, Math.floor((seconds - 1) / 4 * 100));
+      detail = `${progress.value}%  •  ${detail}`;
     }
   } else if (state.cancelled || !left) {
     tone = 'warning';
@@ -289,8 +287,9 @@ function renderRows() {
     }
   }
 
-  const unit = plan ? (filtered.length === 1 ? 'planned item' : 'planned items') : filtered.length === 1 ? 'upgrade' : 'upgrades';
-  get('count').textContent = `${filtered.length} ${unit} · ${listings.length} auctions scanned`;
+  const unit = filtered.length === 1 ? 'planned item' : 'planned items';
+  const count = plan ? `${filtered.length} ${unit} · ` : filtered.length === listings.length ? '' : `Showing ${filtered.length} of ${listings.length} · `;
+  get('count').textContent = `${count}${listings.length} auctions scanned`;
   get('sort').textContent = state.sortKey === 'value' ? 'Best value' : 'Top gain';
   get('sort').setAttribute('aria-label', `Toggle sorting, currently ${get('sort').textContent}`);
 }
