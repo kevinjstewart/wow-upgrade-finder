@@ -1544,7 +1544,45 @@ do
         shows(-5,"just now") and shows(59,"just now") and shows(60,"1 minute ago") and
         shows(59*60,"59 minutes ago") and shows(3600,"1 hour ago") and shows(23*3600,"23 hours ago") and
         shows(86400,"1 day ago") and shows(10293*60,"7 days ago") and shows(21*86400,"3 weeks ago"))
-    time, UF.db.cache = realTime, saved
+    time = realTime
+    UF.db.cache = {prices={},at=time(),total=208647,missing=7893,settled=true}
+    local wasLoading, unresolved = UF.loading, UF.unresolved
+    UF.loading, UF.unresolved = function() return false end, 0
+    texts = {}
+    UF.draw()
+    local footerText
+    for text in pairs(texts) do
+        if text:find("208,647 auctions scanned  •  7,893 didn't load (why?)",1,true) then footerText = text end
+    end
+    check("footer groups digits and invites a click on auctions that didn't load",footerText)
+    local card
+    local function clickFooter() frames.UpgradeFinderFooter:Click() end
+    clickFooter()
+    card = frames.UpgradeFinderInfoCard
+    check("the footer explains missing auctions as a share of the scan",card:IsShown() and
+        card.text.text:find("7,893 of 208,647 auctions (3.8%)",1,true) and not card.text.text:find("Items without stats",1,true))
+    clickFooter()
+    check("clicking the footer again closes the explanation",not card:IsShown())
+    UF.db.cache.missing, UF.unresolved = 0, 1
+    clickFooter()
+    check("items without stats are explained separately",card.text.text:find("stats of 1 item, so it was left out",1,true) and
+        not card.text.text:find("Auctions that didn't load",1,true))
+    local activity, cooldown = UF.activity, UF.scanCooldown
+    local timer = frames.UpgradeFinderCooldown
+    UF.activity = function() return "Idle","idle" end
+    UF.scanCooldown = function() return 125 end
+    UF.draw()
+    timer:Click()
+    check("the scan timer replaces the footer explanation with its own",timer:IsShown() and card:IsShown() and
+        texts["Fresh scan in 2m 05s (why?)"] and card.text.text:find("once every 15 minutes",1,true))
+    timer:Click()
+    check("clicking the scan timer again closes its explanation",not card:IsShown())
+    UF.activity = function() return "Scanning","work",GetTime() end
+    UF.draw()
+    check("the running scan's own timer isn't clickable",not timer:IsShown())
+    UF.activity, UF.scanCooldown = activity, cooldown
+    UF.loading, UF.unresolved = wasLoading, unresolved
+    UF.db.cache = saved
     fire("AUCTION_HOUSE_CLOSED")
 end
 -- A fresh window with ElvUI loaded, with its skin off, on, and broken.

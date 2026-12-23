@@ -6,6 +6,7 @@ local summary, footer, scrollbar, header, planSummary
 local emptyCard, emptyIcon, emptyTitle, emptyBody, emptyAction
 local detail, track, fill, displayFailed
 local popupMenu, popupOwner
+local footerButton, cooldownButton, infoCard
 local popupItems = {}
 local showingPlan = false
 local selected, sortedSource, sortedCacheKey, sortedRows
@@ -85,10 +86,12 @@ end
 
 local function hidePopup()
     if popupMenu then popupMenu:Hide() end
+    if infoCard then infoCard:Hide() end
     popupOwner = nil
 end
 
 local function showPopup(owner, items, width)
+    if infoCard then infoCard:Hide() end
     if popupMenu and popupMenu:IsShown() and popupOwner == owner then
         hidePopup()
         return
@@ -340,6 +343,11 @@ local function hasActiveFilter()
     return slotFilter ~= "all" or searchQuery ~= "" or (UF.ignoredCount or 0) > 0
 end
 
+local function grouped(number)
+    local text = tostring(number):reverse():gsub("(%d%d%d)","%1,"):reverse()
+    return (text:gsub("^,",""))
+end
+
 local function agoText(seconds)
     local minutes = math.floor(math.max(0,seconds)/60)
     if minutes < 1 then return "just now" end
@@ -364,10 +372,78 @@ local function priceSource()
     else
         text = "Updated " .. agoText(time()-cache.at)
     end
-    if cache.total then text = text .. ("  •  %d auctions scanned"):format(cache.total) end
+    if cache.total then text = text .. ("  •  %s auctions scanned"):format(grouped(cache.total)) end
     local missing = (UF.unresolved or 0) + (cache.missing or 0)
-    if missing > 0 and not UF.loading() then text = text .. ("  •  %d couldn't be checked"):format(missing) end
+    if missing > 0 and not UF.loading() then text = text .. ("  •  %s didn't load (why?)"):format(grouped(missing)) end
     return text
+end
+
+-- Plain-language version of everything the footer says.
+local function footerDetails()
+    local parts = {}
+    local cache = UF.currentPrices()
+    if not cache then return "Scan the market to load prices." end
+    if UF.preview then
+        parts[#parts+1] = "|cffffd100Estimated prices|r\nThese come from Auctionator's price history, not live listings. Scan the market for current prices."
+    else
+        parts[#parts+1] = ("|cffffd100Saved prices|r\nYour last scan was %s. Some items may have sold since then. Click an item to see its live listings."):format(
+            agoText(time()-cache.at))
+    end
+    if not showingPlan and #results ~= #shownRows then
+        parts[#parts+1] = ("|cffffd100Filtered list|r\nShowing %s of %s upgrades because of your slot filter, search or hidden items."):format(
+            grouped(#results),grouped(#shownRows))
+    end
+    if not UF.loading() then
+        local missing, total = cache.missing or 0, cache.total or 0
+        if missing > 0 and total > 0 then
+            local share = missing/total*100
+            parts[#parts+1] = ("|cffffd100Auctions that didn't load|r\nThe game server never sent full details for %s of %s auctions (%s), even after several tries. This is common in big scans and doesn't mean the addon is broken. The rest loaded normally.\n\nAn upgrade could be among the missing ones. A later scan may load them."):format(
+                grouped(missing),grouped(total),share < .1 and "under 0.1%" or ("%.1f%%"):format(share))
+        end
+        local unresolved = UF.unresolved or 0
+        if unresolved > 0 then
+            parts[#parts+1] = ("|cffffd100Items without stats|r\nThe game didn't load the stats of %s item%s, so %s left out of the list. Upgrade Finder tries again the next time it compares gear."):format(
+                grouped(unresolved),unresolved == 1 and "" or "s",unresolved == 1 and "it was" or "they were")
+        end
+    end
+    return table.concat(parts,"\n\n")
+end
+
+local cooldownDetails = "|cffffd100Why is there a timer?|r\nA fresh scan downloads every auction on the Auction House again, so you get current prices and new listings. Blizzard only allows a full scan about once every 15 minutes, and scans by other addons such as Auctionator count too. Upgrade Finder can't skip the wait.\n\n|cffffd100What can I do meanwhile?|r\nYour current list still works. Clicking an item always shows its live listings. Clicking Scan market before the timer ends compares your gear using the last download instead of getting new prices."
+
+-- Explain a line of small print next to it. Clicking it again closes the card.
+local function toggleInfo(owner, text)
+    local open = infoCard and infoCard:IsShown() and infoCard.owner == owner
+    hidePopup()
+    if open then return end
+    if not infoCard then
+        infoCard = CreateFrame("Frame","UpgradeFinderInfoCard",panel,"BackdropTemplate")
+        infoCard:SetFrameStrata("FULLSCREEN_DIALOG")
+        infoCard:SetClampedToScreen(true)
+        infoCard:EnableMouse(true)
+        infoCard:SetBackdrop({
+            bgFile="Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
+            edgeFile="Interface\\Tooltips\\UI-Tooltip-Border",
+            edgeSize=14,
+            insets={left=3,right=3,top=3,bottom=3},
+        })
+        infoCard:SetBackdropColor(.08,.07,.06,.96)
+        infoCard:SetBackdropBorderColor(.7,.56,.34,1)
+        UF.skin("menu",infoCard)
+        infoCard:SetWidth(360)
+        infoCard.text = label(infoCard,"GameFontHighlightSmall")
+        infoCard.text:SetWordWrap(true)
+        infoCard.text:SetPoint("TOPLEFT",12,-12)
+        infoCard.text:SetWidth(336)
+        infoCard:SetScript("OnMouseDown",hidePopup)
+    end
+    infoCard.owner = owner
+    infoCard:ClearAllPoints()
+    if owner == footerButton then infoCard:SetPoint("BOTTOMRIGHT",owner,"TOPRIGHT",0,4)
+    else infoCard:SetPoint("TOPRIGHT",owner,"BOTTOMRIGHT",0,-4) end
+    infoCard.text:SetText(text)
+    infoCard:SetHeight((infoCard.text:GetStringHeight() or 0)+24)
+    infoCard:Show()
 end
 
 -- Comparisons publish rows many times while item details load. Showing each
@@ -540,6 +616,7 @@ local function drawActivity()
         fill:SetColorTexture(color[1],color[2],color[3],1)
     end
     track:SetShown(started ~= nil)
+    cooldownButton:SetShown(not started and UF.scanCooldown() > 0)
     if started then
         local elapsed = GetTime()-started
         local width = track:GetWidth()
@@ -560,7 +637,7 @@ local function drawActivity()
         fill:SetShown(fraction > 0)
     else
         local wait = UF.scanCooldown()
-        local nextDetail = wait > 0 and ("Fresh scan in %dm %02ds"):format(math.floor(wait/60),wait%60) or ""
+        local nextDetail = wait > 0 and ("Fresh scan in %dm %02ds (why?)"):format(math.floor(wait/60),wait%60) or ""
         if nextDetail ~= lastDetailText then
             lastDetailText = nextDetail
             detail:SetText(nextDetail)
@@ -644,6 +721,7 @@ local function draw()
         count = ("Showing %d of %d"):format(#results,#shownRows)
     end
     footer:SetText(count .. (count ~= "" and shownSource ~= "" and "  •  " or "") .. shownSource)
+    footerButton:SetWidth(math.max(1,math.min(footer:GetWidth(),footer:GetStringWidth() or 0)))
     local offerGame = UF.loading() and not game:IsShown() and not emptyCard:IsShown()
     playButton:SetShown(offerGame)
     footer:SetPoint("BOTTOMLEFT",bottomRow.gold+(offerGame and bottomRow.play+8 or 0),6)
@@ -857,6 +935,20 @@ local function createFooter(content)
     footer:SetPoint("BOTTOMLEFT",bottomRow.gold,6)
     footer:SetPoint("BOTTOMRIGHT",-4,6)
     footer:SetJustifyH("RIGHT")
+    local function explain(name, text, getDetails)
+        local control = CreateFrame("Button",name,content)
+        control:SetScript("OnClick",function(self) toggleInfo(self,getDetails()) end)
+        control:SetScript("OnEnter",function() text:SetTextColor(1,.82,0) end)
+        control:SetScript("OnLeave",function() text:SetTextColor(1,1,1) end)
+        control:SetScript("OnHide",function() text:SetTextColor(1,1,1) end)
+        return control
+    end
+    footerButton = explain("UpgradeFinderFooter",footer,footerDetails)
+    footerButton:SetPoint("BOTTOMRIGHT",-4,2)
+    footerButton:SetHeight(24)
+    cooldownButton = explain("UpgradeFinderCooldown",detail,function() return cooldownDetails end)
+    cooldownButton:SetPoint("TOPRIGHT",detail,"TOPRIGHT",0,3)
+    cooldownButton:SetSize(210,20)
     playButton = button(content,"Play Flappy Gryphon",bottomRow.play,function()
         hidePopup()
         game.play()
