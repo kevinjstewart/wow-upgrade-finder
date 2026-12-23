@@ -77,11 +77,12 @@ td { padding-block: 3px; }
 .sort-header.active { color: #ffe8b8; }
 .sort-header.align-right { justify-content: flex-end; }
 .sort-arrow { font-size: .72rem; opacity: .9; }
-#results th:first-child { width: 42%; }
-#results th:nth-child(2) { width: 18%; }
-#results th:nth-child(3) { width: 13%; }
-#results th:nth-child(4) { width: 12%; }
+#results th:first-child { width: 40%; }
+#results th:nth-child(2) { width: 14%; }
+#results th:nth-child(3) { width: 10%; }
+#results th:nth-child(4) { width: 11%; }
 #results th:nth-child(5) { width: 15%; }
+#results th:nth-child(6) { width: 10%; }
 th:nth-child(n+3), td:nth-child(n+3) { text-align: right; font-variant-numeric: tabular-nums; }
 td { border-top: 1px solid #3a2d23; }
 tr:nth-child(even) { background: #271e1a; }

@@ -7,6 +7,8 @@ local emptyCard, emptyIcon, emptyTitle, emptyBody, emptyAction
 local detail, track, fill, displayFailed
 local popupMenu, popupOwner
 local footerButton, cooldownButton, infoCard
+-- Marks small print that explains itself when clicked.
+local infoIcon = " |TInterface\\FriendsFrame\\InformationIcon:14:14|t"
 local popupItems = {}
 local showingPlan = false
 local selected, sortedSource, sortedCacheKey, sortedRows
@@ -28,6 +30,14 @@ local function coinText(copper)
     if coinAPI then return coinAPI(copper) end
     if legacyCoinAPI then return legacyCoinAPI(copper) end
     return ("%dg %ds %dc"):format(math.floor(copper/10000),math.floor(copper/100)%100,copper%100)
+end
+
+-- What one point of upgrade score costs, rounded to fit its narrow column.
+local function costText(row)
+    local copper = math.floor(row.price/row.gain+.5)
+    local unit = copper >= 1000000 and 10000 or copper >= 100 and 100 or 1
+    copper = math.floor(copper/unit+.5)*unit
+    return coinText(math.max(1,copper))
 end
 
 local function button(parent, caption, width, callback)
@@ -240,7 +250,7 @@ local function tooltip(b)
         GameTooltip:Show()
         return
     end
-    GameTooltip:AddLine(("Value: %.2f score per gold"):format(r.gain*10000/r.price),.8,.8,.8)
+    GameTooltip:AddLine("Cost per point: " .. costText(r),.8,.8,.8)
     GameTooltip:AddLine(" ")
     GameTooltip:AddLine("Left-click: Search on Buy tab", .8,.8,.8)
     GameTooltip:AddLine("Shift-click: Link in chat  •  Ctrl-click: Preview", .7,.7,.7)
@@ -374,7 +384,7 @@ local function priceSource()
     end
     if cache.total then text = text .. ("  •  %s auctions scanned"):format(grouped(cache.total)) end
     local missing = (UF.unresolved or 0) + (cache.missing or 0)
-    if missing > 0 and not UF.loading() then text = text .. ("  •  %s didn't load (why?)"):format(grouped(missing)) end
+    if missing > 0 and not UF.loading() then text = text .. ("  •  %s didn't load"):format(grouped(missing)) end
     return text
 end
 
@@ -579,6 +589,7 @@ local function drawRows(value)
             b.points:SetText(("%+.1f"):format(r.gain))
             b.percent:SetText(r.percent and ("%+.1f%%"):format(r.percent) or "—")
             b.price:SetText(r.owned and "Bought" or coinText(r.price))
+            b.cost:SetText(r.owned and "—" or costText(r))
             b:Show()
             if refreshTip then tooltip(b) end
         else
@@ -637,7 +648,7 @@ local function drawActivity()
         fill:SetShown(fraction > 0)
     else
         local wait = UF.scanCooldown()
-        local nextDetail = wait > 0 and ("Fresh scan in %dm %02ds (why?)"):format(math.floor(wait/60),wait%60) or ""
+        local nextDetail = wait > 0 and ("Fresh scan in %dm %02ds"):format(math.floor(wait/60),wait%60) .. infoIcon or ""
         if nextDetail ~= lastDetailText then
             lastDetailText = nextDetail
             detail:SetText(nextDetail)
@@ -646,11 +657,13 @@ local function drawActivity()
 end
 
 local columns = {
-    {key="name", sort="name", title="Item", fraction=.42},
-    {key="slot", sort="slot", title="Replaces", fraction=.18},
-    {key="points", sort="gain", title="Score", fraction=.13},
-    {key="percent", sort="percent", title="Upgrade", fraction=.12},
+    {key="name", sort="name", title="Item", fraction=.40},
+    {key="slot", sort="slot", title="Replaces", fraction=.14},
+    {key="points", sort="gain", title="Score", fraction=.10},
+    {key="percent", sort="percent", title="Upgrade", fraction=.11},
     {key="price", sort="price", title="Buyout", fraction=.15},
+    {key="cost", sort="value", title="Cost/pt", fraction=.10,
+        help="Gold paid for each point of upgrade score. Lower is better. Click to put the best value first. Click again to reverse the order."},
 }
 
 local weaponCaptions = {any="Any", ["1h"]="1H", ["2h"]="2H", shield="1H + shield"}
@@ -661,7 +674,8 @@ local function updateHeaderArrows(sortKey, sortAsc)
         if cell and cell.arrow then
             if col.sort == sortKey then
                 cell.arrow:Show()
-                if sortAsc then
+                -- Best value first means the lowest cost per point on top.
+                if sortAsc ~= (col.sort == "value") then
                     cell.arrow:SetTexCoord(0, 0.5625, 1, 0)
                 else
                     cell.arrow:SetTexCoord(0, 0.5625, 0, 1)
@@ -720,7 +734,8 @@ local function draw()
     elseif #results ~= #shownRows then
         count = ("Showing %d of %d"):format(#results,#shownRows)
     end
-    footer:SetText(count .. (count ~= "" and shownSource ~= "" and "  •  " or "") .. shownSource)
+    footer:SetText(count .. (count ~= "" and shownSource ~= "" and "  •  " or "") .. shownSource .. (shownSource ~= "" and infoIcon or ""))
+    footerButton:SetShown(shownSource ~= "")
     footerButton:SetWidth(math.max(1,math.min(footer:GetWidth(),footer:GetStringWidth() or 0)))
     local offerGame = UF.loading() and not game:IsShown() and not emptyCard:IsShown()
     playButton:SetShown(offerGame)
@@ -1157,7 +1172,7 @@ local function create(ah)
             scrollbar:SetValue(0)
             UF.draw()
         end)
-        hint(btn,"Sort by " .. col.title,"Click to sort by " .. col.title:lower() .. ". Click again to reverse the order.")
+        hint(btn,"Sort by " .. col.title,col.help or "Click to sort by " .. col.title:lower() .. ". Click again to reverse the order.")
         header[col.key] = btn
     end
 

@@ -233,7 +233,7 @@ function renderRows() {
   for (const btn of sortHeaders) {
     const active = btn.dataset.sort === state.sortKey;
     btn.classList.toggle('active', active);
-    btn.querySelector('.sort-arrow').textContent = active ? (state.sortAsc ? '▲' : '▼') : '';
+    btn.querySelector('.sort-arrow').textContent = active ? (state.sortAsc !== (state.sortKey === 'value') ? '▲' : '▼') : '';
   }
 
   const plan = state.budget > 0 ? shoppingPlan(state.budget) : null;
@@ -251,7 +251,7 @@ function renderRows() {
   for (const row of filtered) {
     const tr = get('rows').insertRow();
     tr.innerHTML = `<td><button class="item ${row.quality}" type="button" aria-describedby="tooltip"><span class="item-icon" aria-hidden="true">${row.icon}</span>${row.name}</button></td>
-      <td>${row.slot}</td><td class="gain">+${row.gain.toFixed(1)}</td><td class="gain">${change(row)}</td><td>${price(row.gold)}</td>`;
+      <td>${row.slot}</td><td class="gain">+${row.gain.toFixed(1)}</td><td class="gain">${change(row)}</td><td>${price(row.gold)}</td><td>${price(row.gold / row.gain)}</td>`;
     const item = tr.querySelector('button');
     item.addEventListener('focus', () => showTooltip(row, item));
     item.addEventListener('blur', hideTooltip);

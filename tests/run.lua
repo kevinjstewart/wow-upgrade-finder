@@ -1003,6 +1003,19 @@ check("Forever currency API renders auction rows with no coin global",
 local slider=frames.UpgradeFinderResultsScrollBar
 slider:SetValue(3)
 UF.draw()
+do
+    local shown, right = 0, 0
+    for button in pairs(scripts) do
+        local row = rawget(button,"data")
+        if row and rawget(button,"cost") then
+            shown = shown+1
+            local copper = math.floor(row.price/row.gain+.5)
+            if copper >= 100 then copper = math.floor(copper/100+.5)*100 end
+            if button.cost.text == "coins " .. math.max(1,copper) then right = right+1 end
+        end
+    end
+    check("every row shows its cost per point of upgrade score",shown > 0 and right == shown)
+end
 local function clickResult()
     for button,handlers in pairs(scripts) do
         if handlers.OnClick and rawget(button,"data") then
@@ -1552,7 +1565,7 @@ do
     UF.draw()
     local footerText
     for text in pairs(texts) do
-        if text:find("208,647 auctions scanned  •  7,893 didn't load (why?)",1,true) then footerText = text end
+        if text:find("208,647 auctions scanned  •  7,893 didn't load |T",1,true) then footerText = text end
     end
     check("footer groups digits and invites a click on auctions that didn't load",footerText)
     local card
@@ -1574,7 +1587,7 @@ do
     UF.draw()
     timer:Click()
     check("the scan timer replaces the footer explanation with its own",timer:IsShown() and card:IsShown() and
-        texts["Fresh scan in 2m 05s (why?)"] and card.text.text:find("once every 15 minutes",1,true))
+        texts["Fresh scan in 2m 05s |TInterface\\FriendsFrame\\InformationIcon:14:14|t"] and card.text.text:find("once every 15 minutes",1,true))
     timer:Click()
     check("clicking the scan timer again closes its explanation",not card:IsShown())
     UF.activity = function() return "Scanning","work",GetTime() end
