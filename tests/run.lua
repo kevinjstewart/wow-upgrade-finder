@@ -992,6 +992,7 @@ C_CurrencyInfo={GetCoinTextureString=function(amount)
 end}
 GetCoinTextureString=nil
 fire("AUCTION_HOUSE_CLOSED")
+loadModule("ElvUI")
 loadModule("Game")
 loadModule("Window")
 UF.db.gold=0
@@ -1524,5 +1525,65 @@ do
     for i=1,2010 do UF.log(nil,"Retention test","entry=%d",i) end
     check("history is bounded and retains the newest entries",
         #UF.db.log==2000 and UF.db.log[1]:match("entry=11$") and UF.db.log[2000]:match("entry=2010$"))
+end
+do
+    local realTime, saved = time, UF.db.cache
+    UF.db.cache = {prices={},at=time()}
+    local function shows(seconds, expected)
+        texts = {}
+        time = function() return UF.db.cache.at+seconds end
+        UF.draw()
+        for text in pairs(texts) do if text:find("Updated " .. expected,1,true) then return true end end
+    end
+    fire("AUCTION_HOUSE_SHOW")
+    SlashCmdList.UPGRADEFINDER("")
+    if not UF.visible() then SlashCmdList.UPGRADEFINDER("") end
+    advance(0)
+    UF.db.cache = {prices={},at=realTime()}
+    check("price age uses the largest sensible unit",
+        shows(-5,"just now") and shows(59,"just now") and shows(60,"1 minute ago") and
+        shows(59*60,"59 minutes ago") and shows(3600,"1 hour ago") and shows(23*3600,"23 hours ago") and
+        shows(86400,"1 day ago") and shows(10293*60,"7 days ago") and shows(21*86400,"3 weeks ago"))
+    time, UF.db.cache = realTime, saved
+    fire("AUCTION_HOUSE_CLOSED")
+end
+-- A fresh window with ElvUI loaded, with its skin off, on, and broken.
+do
+    local calls, breakButtons = {}, false
+    local function count(name)
+        return function() calls[name] = (calls[name] or 0)+1 end
+    end
+    local S = {HandleIcon=count("icon"),HandleScrollBar=count("scrollbar"),HandleTab=count("tab"),
+        HandleEditBox=function(_,box) calls.input=(calls.input or 0)+1 box.backdrop=widget() end,
+        HandleButton=function() calls.button=(calls.button or 0)+1 if breakButtons then error("skin changed") end end}
+    local skins = {enable=true,auctionhouse=false}
+    ElvUI = {{private={skins={blizzard=skins}},GetModule=function() return S end,
+        media={blankTex="blank",rgbvaluecolor={0,.5,1},bordercolor={0,0,0}}}}
+    local base = CreateFrame
+    CreateFrame = function(...)
+        local frame = base(...)
+        frame.GetHighlightTexture = widget
+        return frame
+    end
+    local function open()
+        calls = {}
+        loadModule("ElvUI")
+        loadModule("Window")
+        fire("AUCTION_HOUSE_SHOW")
+        SlashCmdList.UPGRADEFINDER("")
+        if not UF.visible() then SlashCmdList.UPGRADEFINDER("") end
+        advance(0)
+        local visible = UF.visible()
+        fire("AUCTION_HOUSE_CLOSED")
+        return visible
+    end
+    check("ElvUI's disabled Auction House skin leaves the finder alone",open() and next(calls) == nil)
+    skins.auctionhouse = true
+    check("ElvUI skins every kind of control without errors",open() and calls.input == 3 and calls.tab == 1 and
+        calls.scrollbar == 1 and calls.button > 5 and calls.icon > 1 and not logged("ElvUI skin failed"))
+    breakButtons = true
+    check("a changed ElvUI is logged and the finder still opens",
+        open() and calls.tab == 1 and logged("ElvUI skin failed","kind=button"))
+    ElvUI, CreateFrame = nil, base
 end
 print(n .. " checks passed")

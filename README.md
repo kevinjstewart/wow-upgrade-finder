@@ -4,7 +4,7 @@ Find the best leveling gear upgrades on the Auction House—and plan the stronge
 
 ## Getting started
 
-Install **Upgrade Finder** via [WowUp](https://wowup.io), or copy the `UpgradeFinder` folder into `_forever_/Interface/AddOns/`. Visit any auctioneer, open the **Upgrade Finder** tab (or type `/upgradefinder`), and click **Scan market**. It works out of the box with Blizzard’s default UI and integrates with the shared Auction House tab bar when another addon provides it.
+Install **Upgrade Finder** via [WowUp](https://wowup.io), or copy the `UpgradeFinder` folder into `_forever_/Interface/AddOns/`. Visit any auctioneer, open the **Upgrade Finder** tab (or type `/upgradefinder`), and click **Scan market**. It works out of the box with Blizzard’s default UI and integrates with the shared Auction House tab bar when another addon provides it. With **ElvUI**, the finder follows ElvUI’s Auction House skin setting and matches its style.
 
 ## How it works
 

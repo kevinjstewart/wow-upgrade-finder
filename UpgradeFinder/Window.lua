@@ -17,6 +17,9 @@ local controls, results = {}, {}
 local visibleRows = 1
 local rowHeight = 28
 local scrollbarGutter = 22
+-- Blizzard shows the player's gold in the bottom left corner on every tab.
+-- ElvUI keeps it there and only removes the border.
+local bottomRow = {gold=164, play=160}
 local coinAPI = C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString
 local legacyCoinAPI = GetCoinTextureString
 
@@ -31,6 +34,7 @@ local function button(parent, caption, width, callback)
     b:SetSize(width,24)
     b:SetText(caption)
     b:SetScript("OnClick",callback)
+    UF.skin("button",b)
     return b
 end
 
@@ -42,13 +46,14 @@ local function label(parent, font)
 end
 
 local function hint(control, title, text)
-    control:SetScript("OnEnter",function(self)
+    -- Hooks keep the hover effect ElvUI adds to its buttons.
+    control:HookScript("OnEnter",function(self)
         GameTooltip:SetOwner(self,"ANCHOR_TOP")
         GameTooltip:SetText(title)
         GameTooltip:AddLine(text,1,1,1,true)
         GameTooltip:Show()
     end)
-    control:SetScript("OnLeave",function() GameTooltip:Hide() end)
+    control:HookScript("OnLeave",function() GameTooltip:Hide() end)
 end
 
 local slotFilters = {
@@ -101,6 +106,7 @@ local function showPopup(owner, items, width)
         })
         popupMenu:SetBackdropColor(.08,.07,.06,.96)
         popupMenu:SetBackdropBorderColor(.7,.56,.34,1)
+        UF.skin("menu",popupMenu)
         popupMenu:SetScript("OnHide",function() popupOwner = nil end)
     end
     popupOwner = owner
@@ -112,6 +118,7 @@ local function showPopup(owner, items, width)
         if not btn then
             btn = CreateFrame("Button",nil,popupMenu)
             btn:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
+            UF.skin("highlight",btn)
             btn.check = label(btn,"GameFontNormalSmall")
             btn.check:SetPoint("LEFT",8,0)
             btn.check:SetWidth(14)
@@ -123,6 +130,7 @@ local function showPopup(owner, items, width)
             btn.line:SetPoint("LEFT",8,0)
             btn.line:SetPoint("RIGHT",-8,0)
             btn.line:SetColorTexture(.45,.36,.24,.65)
+            UF.skin("line",btn.line)
             popupItems[i] = btn
         end
         btn:ClearAllPoints()
@@ -332,6 +340,16 @@ local function hasActiveFilter()
     return slotFilter ~= "all" or searchQuery ~= "" or (UF.ignoredCount or 0) > 0
 end
 
+local function agoText(seconds)
+    local minutes = math.floor(math.max(0,seconds)/60)
+    if minutes < 1 then return "just now" end
+    local count, unit = minutes, "minute"
+    if minutes >= 14*1440 then count, unit = math.floor(minutes/10080), "week"
+    elseif minutes >= 1440 then count, unit = math.floor(minutes/1440), "day"
+    elseif minutes >= 60 then count, unit = math.floor(minutes/60), "hour" end
+    return ("%d %s%s ago"):format(count,unit,count == 1 and "" or "s")
+end
+
 local function priceSource()
     local cache = UF.currentPrices()
     if not cache then return UF.loading() and "" or "No saved scan yet" end
@@ -344,8 +362,7 @@ local function priceSource()
         text = "Estimated from Auctionator (" .. (newest == oldest and day(newest) or
             day(oldest) .. " to " .. day(newest)) .. ")"
     else
-        local age = math.max(0,math.floor((time()-cache.at)/60))
-        text = age == 0 and "Updated just now" or ("Updated %dm ago"):format(age)
+        text = "Updated " .. agoText(time()-cache.at)
     end
     if cache.total then text = text .. ("  •  %d auctions scanned"):format(cache.total) end
     local missing = (UF.unresolved or 0) + (cache.missing or 0)
@@ -627,7 +644,9 @@ local function draw()
         count = ("Showing %d of %d"):format(#results,#shownRows)
     end
     footer:SetText(count .. (count ~= "" and shownSource ~= "" and "  •  " or "") .. shownSource)
-    playButton:SetShown(UF.loading() and not game:IsShown() and not emptyCard:IsShown())
+    local offerGame = UF.loading() and not game:IsShown() and not emptyCard:IsShown()
+    playButton:SetShown(offerGame)
+    footer:SetPoint("BOTTOMLEFT",bottomRow.gold+(offerGame and bottomRow.play+8 or 0),6)
     if game:IsShown() then game.refresh() end
     -- Rows waiting to be replaced after a gear or profile change are dimmed.
     local flow, _, current = UF.listState()
@@ -678,10 +697,13 @@ local function createRow(body,index)
     local background = row:CreateTexture(nil,"BACKGROUND")
     background:SetAllPoints()
     background:SetColorTexture(.8,.64,.39,index%2 == 0 and .09 or .03)
+    UF.skin("stripe",background,index)
     row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
+    UF.skin("highlight",row)
     row.icon = row:CreateTexture(nil,"ARTWORK")
     row.icon:SetPoint("LEFT",4,0)
     row.icon:SetSize(22,22)
+    UF.skin("icon",row.icon)
     for _,column in ipairs(columns) do row[column.key] = label(row) end
     row.points:SetTextColor(.45,1,.5)
     row.percent:SetTextColor(.45,1,.5)
@@ -715,6 +737,7 @@ local function budgetField(parent, previous, unit, texture, width, digits, maxim
     input:SetAutoFocus(false)
     input:SetNumeric(true)
     input:SetMaxLetters(digits)
+    UF.skin("input",input)
     input:SetScript("OnTextChanged",function(self,userInput)
         if not userInput then return end
         local text = self:GetText()
@@ -828,6 +851,22 @@ local function openSlotMenu(owner)
     showPopup(owner, items)
 end
 
+-- Separate from create, which is at Lua's limit of 60 upvalues.
+local function createFooter(content)
+    footer = label(content)
+    footer:SetPoint("BOTTOMLEFT",bottomRow.gold,6)
+    footer:SetPoint("BOTTOMRIGHT",-4,6)
+    footer:SetJustifyH("RIGHT")
+    playButton = button(content,"Play Flappy Gryphon",bottomRow.play,function()
+        hidePopup()
+        game.play()
+        UF.draw()
+    end)
+    playButton:SetPoint("BOTTOMLEFT",bottomRow.gold,2)
+    playButton:Hide()
+    hint(playButton,"Flappy Gryphon","A quick game while you wait. Click to flap and fly through the gaps. Your results stay put until you close it.")
+end
+
 local function create(ah)
     panel = CreateFrame("Frame","UpgradeFinderWindow",ah)
     panel:Hide()
@@ -908,6 +947,7 @@ local function create(ah)
     searchInput:SetPoint("LEFT",slotButton,"RIGHT",14,0)
     searchInput:SetAutoFocus(false)
     searchInput:SetMaxLetters(60)
+    UF.skin("input",searchInput)
     searchPlaceholder = label(searchInput,"GameFontDisableSmall")
     searchPlaceholder:SetPoint("LEFT",4,0)
     searchPlaceholder:SetText("Filter by item name…")
@@ -976,6 +1016,7 @@ local function create(ah)
     local background = track:CreateTexture(nil,"BACKGROUND")
     background:SetAllPoints()
     background:SetColorTexture(.28,.23,.16,.8)
+    UF.skin("line",background)
     fill = track:CreateTexture(nil,"ARTWORK")
     fill:SetHeight(3)
     track:Hide()
@@ -992,10 +1033,12 @@ local function create(ah)
     local headerBackground = header:CreateTexture(nil,"BACKGROUND")
     headerBackground:SetAllPoints()
     headerBackground:SetColorTexture(.29,.22,.14,.8)
+    UF.skin("panel",header)
     for i,col in ipairs(columns) do
         local btn = CreateFrame("Button",nil,header)
         btn:SetHeight(24)
         btn:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
+        UF.skin("highlight",btn)
         local text = label(btn,"GameFontNormal")
         text:SetPoint("TOPLEFT",0,0)
         text:SetPoint("BOTTOMRIGHT",i >= 3 and -12 or -12,0)
@@ -1026,25 +1069,16 @@ local function create(ah)
         header[col.key] = btn
     end
 
-    footer = label(content)
-    footer:SetPoint("BOTTOMLEFT",4,6)
-    footer:SetPoint("BOTTOMRIGHT",-4,6)
-    footer:SetJustifyH("RIGHT")
-    playButton = button(content,"Play Flappy Gryphon",160,function()
-        hidePopup()
-        game.play()
-        UF.draw()
-    end)
-    playButton:SetPoint("BOTTOMLEFT",2,2)
-    playButton:Hide()
-    hint(playButton,"Flappy Gryphon","A quick game while you wait. Click to flap and fly through the gaps. Your results stay put until you close it.")
+    createFooter(content)
     body = CreateFrame("Frame",nil,content,"AuctionHouseBackgroundTemplate")
     body:SetPoint("TOPLEFT",header,"BOTTOMLEFT")
     body:SetPoint("BOTTOMRIGHT",0,32)
+    UF.skin("panel",body)
     scrollbar = CreateFrame("Slider","UpgradeFinderResultsScrollBar",body,"UIPanelScrollBarTemplate")
     scrollbar:SetPoint("TOPRIGHT",-2,-16)
     scrollbar:SetPoint("BOTTOMRIGHT",-2,16)
     scrollbar:SetWidth(16)
+    UF.skin("scrollbar",scrollbar)
     scrollbar:SetScript("OnValueChanged",nil)
     scrollbar:SetMinMaxValues(0,0)
     scrollbar:SetValueStep(1)
@@ -1069,9 +1103,11 @@ local function create(ah)
     })
     emptyCard:SetBackdropColor(.09,.07,.06,.92)
     emptyCard:SetBackdropBorderColor(.65,.5,.3,.85)
+    UF.skin("panel",emptyCard)
     emptyIcon = emptyCard:CreateTexture(nil,"ARTWORK")
     emptyIcon:SetSize(30,30)
     emptyIcon:SetPoint("TOP",0,-16)
+    UF.skin("icon",emptyIcon)
     emptyTitle = label(emptyCard,"GameFontNormalLarge")
     emptyTitle:SetPoint("TOP",emptyIcon,"BOTTOM",0,-8)
     emptyTitle:SetJustifyH("CENTER")
@@ -1148,6 +1184,7 @@ local function create(ah)
             PanelTemplates_DeselectTab(entry)
         end)
     end
+    UF.skin("tab",entry)
     UF.log(UF.currentContext(),"Finder created","tab=%s coinFormatter=%s",
         library and "shared" or "native",coinAPI and "C_CurrencyInfo" or legacyCoinAPI and "global" or "text")
 end
@@ -1201,6 +1238,7 @@ local function showLog()
         logWindow:SetBackdrop({bgFile="Interface\\DialogFrame\\UI-DialogBox-Background",
             edgeFile="Interface\\DialogFrame\\UI-DialogBox-Border",edgeSize=24,
             insets={left=5,right=5,top=5,bottom=5}})
+        UF.skin("panel",logWindow)
         table.insert(UISpecialFrames,"UpgradeFinderLogWindow")
 
         local title = label(logWindow,"GameFontNormal")
@@ -1215,6 +1253,7 @@ local function showLog()
         logScroll = CreateFrame("ScrollFrame",nil,logWindow,"UIPanelScrollFrameTemplate")
         logScroll:SetPoint("TOPLEFT",16,-42)
         logScroll:SetPoint("BOTTOMRIGHT",-35,48)
+        UF.skin("scrollbar",logScroll.ScrollBar)
         logEdit = CreateFrame("EditBox",nil,logScroll)
         logEdit:SetWidth(609)
         logEdit:SetMultiLine(true)

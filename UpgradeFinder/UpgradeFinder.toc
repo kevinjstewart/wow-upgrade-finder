@@ -15,5 +15,6 @@ Planner.lua
 Diagnostics.lua
 Auctionator.lua
 Market.lua
+ElvUI.lua
 Game.lua
 Window.lua
