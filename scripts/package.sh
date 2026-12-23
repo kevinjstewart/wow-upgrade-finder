@@ -30,7 +30,7 @@ trap 'rm -rf "$STAGE"' EXIT
 
 mkdir -p "$STAGE/$ADDON" "$ROOT/dist"
 
-cp "$ADDON"/*.toc "$ADDON"/*.lua "$ADDON"/*.tga "$STAGE/$ADDON/"
+cp "$ADDON"/*.toc "$ADDON"/*.lua "$ADDON"/*.tga "$ADDON"/*.ogg "$STAGE/$ADDON/"
 cp "$ROOT/LICENSE" "$STAGE/$ADDON/LICENSE"
 
 for toc in "$STAGE/$ADDON"/*.toc; do

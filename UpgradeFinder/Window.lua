@@ -971,7 +971,7 @@ local function createFooter(content)
     end)
     playButton:SetPoint("BOTTOMLEFT",bottomRow.gold,2)
     playButton:Hide()
-    hint(playButton,"Flappy Gryphon","A quick game while you wait. Click to flap and fly through the gaps. Your results stay put until you close it.")
+    hint(playButton,"Flappy Gryphon","A quick game while you wait. Click or press Space to flap, fly through the gaps and grab coins. Your results stay put until you close it.")
 end
 
 local function create(ah)

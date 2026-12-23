@@ -991,6 +991,9 @@ C_CurrencyInfo={GetCoinTextureString=function(amount)
     return ("coins %d"):format(amount)
 end}
 GetCoinTextureString=nil
+CreateColor=function(...) return {...} end
+local heard = {}
+PlaySoundFile=function(file) heard[file:match("Flight(%a+)%.ogg$")]=true end
 fire("AUCTION_HOUSE_CLOSED")
 loadModule("ElvUI")
 loadModule("Game")
@@ -1000,9 +1003,6 @@ fire("AUCTION_HOUSE_SHOW")
 SlashCmdList.UPGRADEFINDER("")
 check("Forever currency API renders auction rows with no coin global",
     texts["coins 600"] and logged("Finder created","coinFormatter=C_CurrencyInfo"))
-local slider=frames.UpgradeFinderResultsScrollBar
-slider:SetValue(3)
-UF.draw()
 do
     local shown, right = 0, 0
     for button in pairs(scripts) do
@@ -1016,6 +1016,9 @@ do
     end
     check("every row shows its cost per point of upgrade score",shown > 0 and right == shown)
 end
+local slider=frames.UpgradeFinderResultsScrollBar
+slider:SetValue(3)
+UF.draw()
 local function clickResult()
     for button,handlers in pairs(scripts) do
         if handlers.OnClick and rawget(button,"data") then
@@ -1216,9 +1219,14 @@ do
                 if pilot and state.phase=="flying" then
                     local goal = 180
                     for _,pillar in ipairs(state.pillars) do
-                        if pillar.x+46 > 95 then goal = pillar.top+pillar.gap-48 break end
+                        if pillar.x+62 > 150 then
+                            -- Hang lower in the gap when its coin is low.
+                            local low = pillar.coin and pillar.coin > pillar.top+pillar.gap/2
+                            goal = pillar.top+pillar.gap-(low and 26 or 32)
+                            break
+                        end
                     end
-                    if state.y > goal and state.speed > 0 then click(game) end
+                    if state.y > goal and state.speed > -150 then click(game) end
                 end
                 scripts[game].OnUpdate(game,1/60)
             end
@@ -1229,12 +1237,33 @@ do
         click(game)
         fly(120,true)
         check("every gap can be flown through, even at top speed",state.phase=="flying" and state.score>=60)
+        check("flapping, gates and coins make sounds",heard.Flap and heard.Gate and heard.Coin and not heard.Crash)
+        -- Hiding the finder pauses the round, and a click picks it up again.
+        local paused, height = state.score, state.y
+        game:Hide()
+        game:Show()
+        fly(5)
+        check("a hidden round waits for the player",state.phase=="paused" and state.y==height and state.score==paused)
+        click(game)
+        fly(5,true)
+        check("a paused round can be continued",state.phase=="flying" and state.score>paused)
+        -- Space flaps once per press, and other keys are left alone.
+        local keys = scripts[game]
+        state.speed = 50
+        keys.OnKeyDown(game,"W")
+        local ignored = state.speed==50
+        keys.OnKeyDown(game,"SPACE")
+        local flapped = state.speed<0
+        state.speed = 50
+        keys.OnKeyDown(game,"SPACE")
+        check("Space flaps once per press",ignored and flapped and state.speed==50)
+        keys.OnKeyUp(game,"SPACE")
         local reached = state.score
         fly(3)
         check("crashing ends the round and saves the best score",state.phase=="crashed" and
-            UF.db.flightBest>=reached and texts["New best: " .. UF.db.flightBest .. "!\nClick to fly again"])
+            UF.db.flightBest>=reached and texts["New best!"] and heard.Crash)
         click(game)
-        check("clicking after a crash starts over",state.phase=="ready" and state.score==0)
+        check("one click after a crash starts a new round",state.phase=="flying" and state.score==0 and state.speed<0)
         for btn,handlers in pairs(scripts) do
             if rawget(btn,"text")=="Show results" then handlers.OnClick(btn) break end
         end

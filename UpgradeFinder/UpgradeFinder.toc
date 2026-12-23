@@ -2,7 +2,7 @@
 ## Title: Upgrade Finder
 ## Notes: Find the best gear upgrades on the Auction House and plan purchases within your budget.
 ## Author: nsnull
-## Version: 0.7.0
+## Version: 0.8.0
 ## IconTexture: Interface\AddOns\UpgradeFinder\Icon
 ## Category: Auctions
 ## X-License: MIT
