@@ -245,6 +245,13 @@ local function tooltip(b)
     if r.percent then
         GameTooltip:AddLine(("%+.1f%% stronger than replaced gear"):format(r.percent),.4,1,.5)
     end
+    if r.setNote then
+        local color = r.setNote:find("Breaks", 1, true) and {1,.65,.25} or {.4,1,.5}
+        GameTooltip:AddLine(r.setNote, color[1], color[2], color[3], true)
+    end
+    if r.effectNote then
+        GameTooltip:AddLine(r.effectNote, 1,.82,.4, true)
+    end
     if r.owned then
         GameTooltip:AddLine("Already bought. Equip it with the rest of this plan.",.8,.8,.8,true)
         GameTooltip:Show()
@@ -495,8 +502,8 @@ local function visibleOffers(db)
         local list = ordered(shownRows, sortKey, sortAsc)
         if #list == 0 then
             if not db.profile then
-                setEmptyState("No leveling profile",
-                    "Leveling profiles cover levels 1–59. Switch to a leveling character to compare gear.",
+                setEmptyState("No profile available",
+                    "Profiles cover levels 1–60. Switch to a character in that range to compare gear.",
                     nil, nil, "Interface\\Icons\\INV_Misc_Book_09")
             elseif #shownRows == 0 and loading then
                 showLoading()
@@ -693,8 +700,8 @@ local function draw()
     local db = UF.db
     local profileCaption = db.profile and ("%s  ·  Lv. %d"):format(UF.profileLabel,UnitLevel("player")) or "No profile available"
     profile:SetText(profileCaption)
-    profile:SetEnabled(#UF.profiles > 1)
-    if profile.arrow then profile.arrow:SetShown(#UF.profiles > 1) end
+    profile:SetEnabled(db.profile ~= nil)
+    if profile.arrow then profile.arrow:SetShown(db.profile ~= nil) end
 
     local sortKey, sortAsc = activeSort(db)
     sort:SetText(sortKey == "value" and "Sort: Best value" or "Sort: Top gain")
@@ -852,10 +859,11 @@ local function budgetField(parent, previous, unit, texture, width, digits, maxim
 end
 
 local function openProfileMenu(owner)
-    if #UF.profiles <= 1 then return end
+    if not UF.db.profile then return end
     local class = select(2, UnitClass("player"))
-    local items = {
-        {
+    local items = {}
+    if #UF.profiles > 1 then
+        items[#items+1] = {
             label = "Auto (from talents)",
             checked = not UF.db.manualProfile,
             onClick = function()
@@ -867,27 +875,43 @@ local function openProfileMenu(owner)
                 UF.rank("profile selected")
                 UF.draw()
             end,
-        },
-        {divider = true},
-    }
-    for _, p in ipairs(UF.profiles) do
-        local isAutoBase = (p == "Mage" or p == "Warlock")
-        if not isAutoBase then
-            local target = p
-            items[#items+1] = {
-                label = target,
-                checked = UF.db.manualProfile and UF.db.profile == target,
-                onClick = function()
-                    UF.db.profile = target
-                    UF.db.manualProfile = true
-                    scrollbar:SetValue(0)
-                    UF.rank("profile selected")
-                    UF.draw()
-                end,
-            }
+        }
+        items[#items+1] = {divider = true}
+        for _, p in ipairs(UF.profiles) do
+            local isAutoBase = (p == "Mage" or p == "Warlock")
+            if not isAutoBase then
+                local target = p
+                items[#items+1] = {
+                    label = target,
+                    checked = UF.db.manualProfile and UF.db.profile == target,
+                    onClick = function()
+                        UF.db.profile = target
+                        UF.db.manualProfile = true
+                        scrollbar:SetValue(0)
+                        UF.rank("profile selected")
+                        UF.draw()
+                    end,
+                }
+            end
         end
+        items[#items+1] = {divider = true}
     end
-    showPopup(owner, items)
+    local goal, autoGoal = UF.goal()
+    local function addGoal(id, caption, checked)
+        items[#items+1] = {
+            label = caption,
+            checked = checked,
+            onClick = function()
+                scrollbar:SetValue(0)
+                UF.setGoal(id)
+                UF.draw()
+            end,
+        }
+    end
+    addGoal(nil, "Goal: Auto (by level)", autoGoal)
+    addGoal("solo", "Goal: Solo & Leveling", not autoGoal and goal == "solo")
+    addGoal("dungeon", "Goal: Dungeon & Raid", not autoGoal and goal == "dungeon")
+    showPopup(owner, items, 196)
 end
 
 local shieldClasses = {PALADIN=true, SHAMAN=true, WARRIOR=true}

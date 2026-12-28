@@ -110,10 +110,10 @@ do
 
     local warrior = UF.levelModel("WARRIOR",35,"Arms/Fury")
     local protPal = UF.levelModel("PALADIN",35,"Protection")
-    local druidFeral = UF.levelModel("DRUID",35,"Feral Combat")
+    local druidFeral = UF.levelModel("DRUID",35,"Feral Cat")
     local enhShaman = UF.levelModel("SHAMAN",35,"Enhancement")
     local rogue = UF.levelModel("ROGUE",35,"Combat")
-    local hunterBM = UF.levelModel("HUNTER",35,"Beast Mastery/Marksmanship")
+    local hunterBM = UF.levelModel("HUNTER",35,"Beast Mastery")
     local shadowPriest = UF.levelModel("PRIEST",35,"Shadow")
 
     check("warrior can use bows as well as guns and crossbows",
@@ -139,14 +139,19 @@ do
     local fastDagger = UF.levelScore("dagger","INVTYPE_WEAPON",rogue)
     check("dual-wield offhand discounts weapon DPS and favors slower MH / faster OH",
         slowSword[17] < slowSword[16] * 0.6 and slowSword[16] > fastDagger[16] and fastDagger[17] > slowSword[17])
-    check("feral cat/bear ignores weapon DPS on statless weapons",
-        UF.levelScore("staff","INVTYPE_2HWEAPON",druidFeral)[16]==0)
+    C_TooltipInfo.GetHyperlink=function() return {lines={{rightText="Speed 3.40"}}} end
+    local slowStaff = UF.levelScore("staff","INVTYPE_2HWEAPON",druidFeral)[16]
+    C_TooltipInfo.GetHyperlink=function() return {lines={{rightText="Speed 2.20"}}} end
+    local fastStaff = UF.levelScore("staff","INVTYPE_2HWEAPON",druidFeral)[16]
+    check("Forever feral scales directly with weapon DPS while ignoring weapon speed",
+        slowStaff > 0 and math.abs(slowStaff - fastStaff) < 1e-5 and
+        math.abs(slowStaff - 20 * druidFeral.ITEM_MOD_DAMAGE_PER_SECOND_SHORT) < 1e-5)
     C_Item.GetItemStats=function(link)
         if link=="dps2h" then return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=25} end
         return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=19,ITEM_MOD_AGILITY_SHORT=12}
     end
     C_TooltipInfo.GetHyperlink=function() return {lines={{rightText="Speed 3.00"}}} end
-    check("BM/MM hunter prefers agility melee stat stick over higher melee DPS",
+    check("BM hunter prefers agility melee stat stick over higher melee DPS",
         UF.levelScore("agistick","INVTYPE_2HWEAPON",hunterBM)[16] > UF.levelScore("dps2h","INVTYPE_2HWEAPON",hunterBM)[16])
 
     -- Non-mage spell school deduplication and physical vs spell secondary separation.
@@ -175,13 +180,19 @@ do
     C_TooltipInfo.GetHyperlink=function()
         return {lines={
             {leftText="Equip: Improves your chance to get a critical strike with melee and ranged attacks by 2%."},
-            {leftText="Equip: Improves your chance to hit by 1%."},
+            {leftText="Equip: Improves your chance to hit with melee and ranged attacks by 1%."},
             {leftText="Use: Increases spell power by 50 for 15 sec."},
         }}
     end
-    check("caster profile ignores physical-only crit/hit and on-use effects",
+    check("caster profile ignores physical-only crit/hit and cooldownless on-use effects",
         UF.levelScore("meleering","INVTYPE_FINGER",mage)==0 and
         UF.levelScore("meleering","INVTYPE_FINGER",warrior) > 0)
+    C_TooltipInfo.GetHyperlink=function()
+        return {lines={{leftText="Equip: Improves your chance to hit by 1%."}}}
+    end
+    check("Forever unified hit tooltip applies to both casters and melee",
+        math.abs(UF.levelScore("hitring","INVTYPE_FINGER",mage) - mage.ITEM_MOD_HIT_RATING_SHORT) < 1e-5 and
+        math.abs(UF.levelScore("hitring","INVTYPE_FINGER",warrior) - warrior.ITEM_MOD_HIT_RATING_SHORT) < 1e-5)
 
     C_TooltipInfo.GetHyperlink=function()
         return {lines={
@@ -382,11 +393,20 @@ check("level change applies the next band to saved prices",found and
     math.abs(found.gain - 10*UF.levelModel("MAGE",40,"Mage").ITEM_MOD_INTELLECT_SHORT)<1e-5)
 playerLevel=60
 fire("PLAYER_LEVEL_UP",60)
-check("end of leveling table shown explicitly",#UF.rows==0 and not UF.db.profile and UF.status:find("level 60"))
+check("level 60 pre-raid profile is supported",#UF.rows>0 and UF.db.profile=="Mage")
+playerLevel=61
+fire("PLAYER_LEVEL_UP",61)
+check("out-of-range level shown explicitly",#UF.rows==0 and not UF.db.profile and UF.status:find("level 61"))
 playerLevel,class=31,"DRUID"
 UF.db.profile="Agility"
 UF.rank()
-check("old druid Agility setting migrates to Feral Combat",UF.db.profile=="Feral Combat" and #UF.profiles==2)
+check("old druid Agility setting migrates to Feral Cat",UF.db.profile=="Feral Cat" and #UF.profiles==3)
+UF.db.profile="Feral Combat"
+UF.rank()
+check("legacy Feral Combat migrates to Feral Cat",UF.db.profile=="Feral Cat")
+UF.db.profile="Tank"
+UF.rank()
+check("legacy druid Tank migrates to Feral Bear",UF.db.profile=="Feral Bear")
 UF.db.profile="Balance"
 UF.rank()
 check("selected available class spec survives rescore",UF.db.profile=="Balance")
@@ -1665,5 +1685,445 @@ do
     check("a changed ElvUI is logged and the finder still opens",
         open() and calls.tab == 1 and logged("ElvUI skin failed","kind=button"))
     ElvUI, CreateFrame = nil, base
+end
+-- WoW Forever scoring calibration, parsing, talent-node, cap-aware, enchant, and set-bonus tests.
+do
+    local api = {C_Item.GetItemInfoInstant,C_Item.GetItemInfo,C_Item.GetItemStats,C_TooltipInfo.GetHyperlink,
+        GetInventoryItemLink,C_ClassTalents,C_Traits,UF.db.cache}
+    local oldGetRating = GetCombatRatingBonusForCombatRatingValue
+    GetCombatRatingBonusForCombatRatingValue = nil
+
+    -- 1. Expertise, Armor Penetration, Spell Piercing, and unified 10-rating Spell Hit fallback.
+    local prot60 = UF.levelModel("WARRIOR", 60, "Protection")
+    local arcane60 = UF.levelModel("MAGE", 60, "Arcane Mage")
+    local fire60 = UF.levelModel("MAGE", 60, "Fire Mage")
+    local frost60 = UF.levelModel("MAGE", 60, "Frost Mage")
+
+    C_Item.GetItemStats = function() return {ITEM_MOD_EXPERTISE_RATING_SHORT=10, ITEM_MOD_ARMOR_PENETRATION_RATING_SHORT=10} end
+    C_TooltipInfo.GetHyperlink = function() return {lines={{leftText="Ring"}}} end
+    local expScore = UF.levelScore("expring", "INVTYPE_FINGER", prot60)
+    check("Prot Warrior scores Expertise and Armor Penetration at Forever 10-rating conversion",
+        math.abs(expScore - (prot60.ITEM_MOD_EXPERTISE_RATING_SHORT + prot60.ITEM_MOD_ARMOR_PENETRATION_RATING_SHORT)) < 1e-4 and
+        prot60.ITEM_MOD_EXPERTISE_RATING_SHORT > prot60.ITEM_MOD_HIT_RATING_SHORT * 1.5)
+
+    C_Item.GetItemStats = function() return {} end
+    C_TooltipInfo.GetHyperlink = function()
+        return {lines={
+            {leftText="Equip: Increases your expertise rating by 20."},
+            {leftText="Equip: Increases your armor penetration rating by 10."},
+        }}
+    end
+    check("Expertise and Armor Penetration parse from tooltip fallback",
+        math.abs(UF.levelScore("exptip", "INVTYPE_FINGER", prot60) - (2*prot60.ITEM_MOD_EXPERTISE_RATING_SHORT + prot60.ITEM_MOD_ARMOR_PENETRATION_RATING_SHORT)) < 1e-4)
+
+    C_Item.GetItemStats = function() return {ITEM_MOD_HIT_RATING_SHORT=10} end
+    C_TooltipInfo.GetHyperlink = function() return {lines={{leftText="Equip: Increases your Spell Piercing by 10."}}} end
+    local mageHitPierce = UF.levelScore("piercering", "INVTYPE_FINGER", arcane60)
+    check("Mage converts unified Hit at 10 rating/1% and scores Spell Piercing",
+        math.abs(mageHitPierce - (arcane60.ITEM_MOD_HIT_RATING_SHORT + 10*arcane60.ITEM_MOD_SPELL_PENETRATION_SHORT)) < 1e-4 and
+        arcane60.ITEM_MOD_SPELL_PENETRATION_SHORT > 0)
+
+    -- 2. Shield innate Block Value + Equip Block Value summation (no clobbering!).
+    C_Item.GetItemStats = function() return {ITEM_MOD_BLOCK_VALUE_SHORT=15} end
+    C_TooltipInfo.GetHyperlink = function()
+        return {lines={
+            {leftText="28 Block"},
+            {leftText="Equip: Increases the block value of your shield by 15."},
+        }}
+    end
+    check("Shield sums innate Block and bonus Block Value even when raw exposes bonus BV",
+        math.abs(UF.levelScore("tankshield", "INVTYPE_SHIELD", prot60) - 43*prot60.ITEM_MOD_BLOCK_VALUE_SHORT) < 1e-4)
+    C_Item.GetItemStats = function() return {} end
+    check("Shield sums innate Block and bonus Block Value from tooltip alone",
+        math.abs(UF.levelScore("tankshield", "INVTYPE_SHIELD", prot60) - 43*prot60.ITEM_MOD_BLOCK_VALUE_SHORT) < 1e-4)
+
+    -- 3. On-Use stat trinket scoring vs unscored proc/use metadata flags.
+    C_Item.GetItemStats = function() return {ITEM_MOD_SPELL_POWER_SHORT=20} end
+    C_TooltipInfo.GetHyperlink = function()
+        return {lines={
+            {leftText="Use: Increases spell power by 150 for 20 sec. (2 Min Cooldown)"},
+        }}
+    end
+    local trinketScore, trinketMeta = UF.levelScore("sptrinket", "INVTYPE_TRINKET", arcane60)
+    local expectedTrinket = (20 + 150 * (20/120) * 1.20) * arcane60.ITEM_MOD_SPELL_POWER_SHORT
+    check("On-Use stat trinket scores burst-adjusted uptime alongside passive stats",
+        math.abs(trinketScore - expectedTrinket) < 1e-4 and not trinketMeta.hasOnUse)
+
+    C_Item.GetItemStats = function() return {} end
+    C_TooltipInfo.GetHyperlink = function()
+        return {lines={
+            {leftText="When struck in combat has a 3% chance of stealing 35 life from target enemy."},
+            {leftText="Use: Reflects the next spell cast on you."},
+        }}
+    end
+    local procScore, procMeta = UF.levelScore("skullflame", "INVTYPE_SHIELD", prot60)
+    check("Unscored proc and non-stat Use effects are flagged in metadata",
+        procScore == 0 and procMeta.hasProc and procMeta.hasOnUse)
+
+    -- 4. Proportional weapon speed scaling (zero offset at ref speed, scales with DPS).
+    C_Item.GetItemStats = function(link)
+        return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT = link == "high" and 40 or 20}
+    end
+    C_TooltipInfo.GetHyperlink = function() return {lines={{rightText="Speed 2.00"}}} end
+    check("weapon at reference speed incurs zero speed offset",
+        math.abs(UF.levelScore("low", "INVTYPE_WEAPON", prot60)[16] - 20*prot60.ITEM_MOD_DAMAGE_PER_SECOND_SHORT) < 1e-4)
+    C_TooltipInfo.GetHyperlink = function() return {lines={{rightText="Speed 2.60"}}} end
+    local lowSlow = UF.levelScore("low", "INVTYPE_WEAPON", prot60)[16] - 20*prot60.ITEM_MOD_DAMAGE_PER_SECOND_SHORT
+    local highSlow = UF.levelScore("high", "INVTYPE_WEAPON", prot60)[16] - 40*prot60.ITEM_MOD_DAMAGE_PER_SECOND_SHORT
+    check("slow weapon bonus scales proportionally with weapon DPS",
+        lowSlow > 0 and math.abs(highSlow - 2*lowSlow) < 1e-4)
+
+    -- 5. Prot Warrior Forever mechanics: level-40 Shield Slam BV jump, scaling avoidance/defense, Crit > Haste.
+    local prot20 = UF.levelModel("WARRIOR", 20, "Protection")
+    local prot39 = UF.levelModel("WARRIOR", 39, "Protection")
+    local prot40 = UF.levelModel("WARRIOR", 40, "Protection")
+    check("Prot Warrior Block Value jumps sharply at level 40 Shield Slam and reaches ~0.77x Str at 60",
+        prot40.ITEM_MOD_BLOCK_VALUE_SHORT > prot39.ITEM_MOD_BLOCK_VALUE_SHORT * 2.2 and
+        prot60.ITEM_MOD_BLOCK_VALUE_SHORT / prot60.ITEM_MOD_STRENGTH_SHORT > 0.72)
+    check("Prot Warrior avoidance and defense scale with level instead of staying frozen",
+        prot60.ITEM_MOD_DODGE_RATING_SHORT > prot20.ITEM_MOD_DODGE_RATING_SHORT * 2 and
+        prot60.ITEM_MOD_PARRY_RATING_SHORT > prot60.ITEM_MOD_DODGE_RATING_SHORT and
+        prot60.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT > prot20.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT * 2.5)
+    check("Prot Warrior values Crit well above Haste (Shield Slam/Revenge CDs + Rage on crit)",
+        prot60.ITEM_MOD_CRIT_RATING_SHORT > prot60.ITEM_MOD_HASTE_RATING_SHORT * 1.7)
+
+    -- Prot Warrior Item Duel: level 50 blue tank shield beats higher-armor statless green shield.
+    local prot50 = UF.levelModel("WARRIOR", 50, "Protection")
+    C_Item.GetItemStats = function(link)
+        if link == "greenShield" then return {RESISTANCE0_NAME=2100, ITEM_MOD_SPIRIT_SHORT=8} end
+        return {RESISTANCE0_NAME=1750, ITEM_MOD_STAMINA_SHORT=12, ITEM_MOD_STRENGTH_SHORT=10, ITEM_MOD_BLOCK_VALUE_SHORT=15}
+    end
+    C_TooltipInfo.GetHyperlink = function(link)
+        return {lines={{leftText = link == "greenShield" and "26 Block" or "30 Block"}}}
+    end
+    check("Prot Warrior lv 50 duel: stat+BV blue shield beats higher-armor Spirit green shield",
+        UF.levelScore("blueShield", "INVTYPE_SHIELD", prot50) > UF.levelScore("greenShield", "INVTYPE_SHIELD", prot50))
+
+    -- 6. Distinct Arcane / Fire / Frost Mage identities, Hybrid Arcane/Fire, and Wand Taper.
+    check("Mage specs have distinct Forever stat priorities at level 60",
+        arcane60.ITEM_MOD_INTELLECT_SHORT > fire60.ITEM_MOD_INTELLECT_SHORT * 1.7 and
+        arcane60.ITEM_MOD_SPIRIT_SHORT > frost60.ITEM_MOD_SPIRIT_SHORT * 2.0 and
+        fire60.ITEM_MOD_CRIT_RATING_SHORT > frost60.ITEM_MOD_CRIT_RATING_SHORT * 1.2 and
+        frost60.ITEM_MOD_HASTE_RATING_SHORT > fire60.ITEM_MOD_HASTE_RATING_SHORT * 5.0 and
+        frost60.ITEM_MOD_HIT_RATING_SHORT < arcane60.ITEM_MOD_HIT_RATING_SHORT * 0.4)
+
+    -- Mage Item Duels: lv 13 Greater Magic Wand, lv 30 Eagle vs Owl by spec, lv 55 caster wand vs statless wand.
+    local frost13 = UF.levelModel("MAGE", 13, "Frost Mage")
+    local arcane30 = UF.levelModel("MAGE", 30, "Arcane Mage")
+    local frost30 = UF.levelModel("MAGE", 30, "Frost Mage")
+    local frost55 = UF.levelModel("MAGE", 55, "Frost Mage")
+    C_Item.GetItemStats = function(link)
+        if link == "gmw" then return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=17.5}
+        elseif link == "weakwand" then return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=11.0, ITEM_MOD_INTELLECT_SHORT=2}
+        elseif link == "eagle" then return {ITEM_MOD_INTELLECT_SHORT=10, ITEM_MOD_STAMINA_SHORT=10}
+        elseif link == "owl" then return {ITEM_MOD_INTELLECT_SHORT=10, ITEM_MOD_SPIRIT_SHORT=10}
+        elseif link == "statless55" then return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=60}
+        else return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=35, ITEM_MOD_FROST_DAMAGE_DONE_SHORT=9, ITEM_MOD_INTELLECT_SHORT=4} end
+    end
+    C_TooltipInfo.GetHyperlink = function() return {lines={{rightText="Speed 1.50"}}} end
+    check("Mage lv 13 wand duel: Greater Magic Wand beats low-DPS +Int wand",
+        UF.levelScore("gmw", "INVTYPE_RANGEDRIGHT", frost13)[18] > UF.levelScore("weakwand", "INVTYPE_RANGEDRIGHT", frost13)[18])
+    check("Mage lv 30 duel: Arcane prefers Owl (Int/Spi) while Frost prefers Eagle (Int/Stam)",
+        UF.levelScore("owl", "INVTYPE_CHEST", arcane30) > UF.levelScore("eagle", "INVTYPE_CHEST", arcane30) and
+        UF.levelScore("eagle", "INVTYPE_CHEST", frost30) > UF.levelScore("owl", "INVTYPE_CHEST", frost30))
+    check("Mage lv 55 wand duel: blue Frost/Int wand beats statless 60-DPS green wand",
+        UF.levelScore("bluewand55", "INVTYPE_RANGEDRIGHT", frost55)[18] > UF.levelScore("statless55", "INVTYPE_RANGEDRIGHT", frost55)[18])
+
+    -- Hybrid Arcane/Fire Mage & pre-20 Arcane dip protection.
+    local mockTrees = {32, 16, 3}
+    C_ClassTalents = {GetActiveConfigID = function() return 88 end}
+    C_Traits = {
+        GetConfigInfo = function() return {treeIDs={101}} end,
+        GetGroupDisplayInfoByTreeID = function() return {{groupID=1,orderIndex=0},{groupID=2,orderIndex=1},{groupID=3,orderIndex=2}} end,
+        GetGroupCurrencyInfo = function()
+            return {{traitNodeGroupID=1,currencyInfos={{spent=mockTrees[1]}}},
+                    {traitNodeGroupID=2,currencyInfos={{spent=mockTrees[2]}}},
+                    {traitNodeGroupID=3,currencyInfos={{spent=mockTrees[3]}}}}
+        end,
+    }
+    local hybrid, hybridLabel = UF.mageModel(UF.levelModel("MAGE", 60, "Mage"))
+    check("Arcane/Fire 32/16/3 hybrid keeps proportional Fire damage alongside full Arcane",
+        hybridLabel == "Arcane/Fire Mage" and
+        hybrid.ITEM_MOD_ARCANE_DAMAGE_DONE_SHORT == arcane60.ITEM_MOD_SPELL_POWER_SHORT and
+        hybrid.ITEM_MOD_FIRE_DAMAGE_DONE_SHORT > 0 and
+        hybrid.ITEM_MOD_FIRE_DAMAGE_DONE_SHORT < hybrid.ITEM_MOD_ARCANE_DAMAGE_DONE_SHORT and
+        hybrid.ITEM_MOD_FROST_DAMAGE_DONE_SHORT == 0)
+    mockTrees = {3, 1, 0}
+    local lv14Base = UF.levelModel("MAGE", 14, "Mage")
+    local lv14Res = UF.mageModel(lv14Base)
+    check("pre-20 Arcane dip (Wand Spec) does not lock out Fire/Frost spell damage",
+        lv14Res == lv14Base and lv14Res.ITEM_MOD_FROST_DAMAGE_DONE_SHORT > 0)
+
+    -- 7. Talent-node & cap-aware customization (Prot Warrior & Mage).
+    local protNoSS = UF.customizeModel(prot40, {goal="solo", talents={["Revenge"]=1}})
+    local protWithSS = UF.customizeModel(prot40, {goal="solo", talents={["Shield Slam"]=1, ["Master of Defense"]=2, ["Bastion"]=5}})
+    check("talent-node check lowers BV without Shield Slam and boosts BV/Str with Shield Slam + Bastion",
+        protNoSS.ITEM_MOD_BLOCK_VALUE_SHORT < prot40.ITEM_MOD_BLOCK_VALUE_SHORT * 0.5 and
+        protWithSS.ITEM_MOD_BLOCK_VALUE_SHORT > prot40.ITEM_MOD_BLOCK_VALUE_SHORT)
+
+    local protUncapped = UF.customizeModel(prot60, {goal="dungeon", hitPct=2, expertisePct=2, defense=410})
+    local protSoftExp = UF.customizeModel(prot60, {goal="dungeon", hitPct=8.5, expertisePct=8.0, defense=445})
+    local protHardExp = UF.customizeModel(prot60, {goal="dungeon", hitPct=8.5, expertisePct=15.0, defense=445})
+    check("Prot cap-aware tapering discounts Hit past 8%, steps Expertise at 6.5%/14%, drops Def crit premium past 440",
+        protSoftExp.ITEM_MOD_HIT_RATING_SHORT < protUncapped.ITEM_MOD_HIT_RATING_SHORT * 0.25 and
+        protSoftExp.ITEM_MOD_EXPERTISE_RATING_SHORT < protUncapped.ITEM_MOD_EXPERTISE_RATING_SHORT * 0.65 and
+        protSoftExp.ITEM_MOD_EXPERTISE_RATING_SHORT > protHardExp.ITEM_MOD_EXPERTISE_RATING_SHORT * 3 and
+        protSoftExp.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT < protUncapped.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT)
+
+    local mageUncapped = UF.customizeModel(arcane60, {goal="dungeon", hitPct=5, spellPower=400})
+    local mageCapped = UF.customizeModel(arcane60, {goal="dungeon", hitPct=17.5, spellPower=100})
+    local frostShatter = UF.customizeModel(frost60, {goal="dungeon", spellCrit=48})
+    local frostNormal = UF.customizeModel(frost60, {goal="dungeon", spellCrit=20})
+    check("Mage cap-aware scaling tapers Hit past 17%, boosts Crit with SP, and tapers Frost Crit near Shatter cap",
+        mageCapped.ITEM_MOD_HIT_RATING_SHORT < mageUncapped.ITEM_MOD_HIT_RATING_SHORT * 0.20 and
+        mageUncapped.ITEM_MOD_CRIT_RATING_SHORT > mageCapped.ITEM_MOD_CRIT_RATING_SHORT and
+        frostShatter.ITEM_MOD_CRIT_RATING_SHORT < frostNormal.ITEM_MOD_CRIT_RATING_SHORT * 0.70)
+
+    -- 8. Enchant stripping on worn gear & Set-Bonus activation/break in Market.lua.
+    check("stripEnchant removes enchant ID while keeping itemID, suffix, and bonuses",
+        UF.stripEnchant("|Hitem:12345:2505:0:0:0:0:-18:0:60:0:0:0:1:400|h[Staff]|h") ==
+        "|Hitem:12345::0:0:0:0:-18:0:60:0:0:0:1:400|h[Staff]|h")
+
+    C_ClassTalents, C_Traits = nil, nil
+    class, playerLevel = "MAGE", 60
+    UF.db.profile, UF.db.manualProfile = "Arcane Mage", true
+    local wornStaff = "|Hitem:801:2505::::::0:60|h[Worn Staff]|h"
+    local ahStaff = "|Hitem:802:::::::0:60|h[AH Staff]|h"
+    local wornHelm = "|Hitem:803:::::::0:60|h[Set Helm]|h"
+    local wornChest = "|Hitem:804:::::::0:60|h[Set Chest]|h"
+    local ahChest = "|Hitem:805:::::::0:60|h[Plain Chest]|h"
+    local ahGloves = "|Hitem:806:::::::0:60|h[Set Gloves]|h"
+    local metaMap = {
+        [801] = {loc="INVTYPE_2HWEAPON", class=2, sub=10, stats={ITEM_MOD_INTELLECT_SHORT=10, ITEM_MOD_DAMAGE_PER_SECOND_SHORT=30},
+            lines={{rightText="Speed 3.00"}}},
+        [802] = {loc="INVTYPE_2HWEAPON", class=2, sub=10, stats={ITEM_MOD_INTELLECT_SHORT=12, ITEM_MOD_SPELL_POWER_SHORT=15, ITEM_MOD_DAMAGE_PER_SECOND_SHORT=30},
+            lines={{rightText="Speed 3.00"}}},
+        [803] = {loc="INVTYPE_HEAD", class=4, sub=1, stats={ITEM_MOD_INTELLECT_SHORT=10},
+            lines={{leftText="Magister's Regalia (2/8)"}, {leftText="(2) Set: Increases damage and healing done by magical spells and effects by up to 20."}}},
+        [804] = {loc="INVTYPE_CHEST", class=4, sub=1, stats={ITEM_MOD_INTELLECT_SHORT=10},
+            lines={{leftText="Magister's Regalia (2/8)"}, {leftText="(2) Set: Increases damage and healing done by magical spells and effects by up to 20."}}},
+        [805] = {loc="INVTYPE_CHEST", class=4, sub=1, stats={ITEM_MOD_INTELLECT_SHORT=15},
+            lines={{leftText="Plain Chest"}}},
+        [806] = {loc="INVTYPE_HAND", class=4, sub=1, stats={ITEM_MOD_INTELLECT_SHORT=5},
+            lines={{leftText="Arcanist Regalia (1/8)"}, {leftText="(2) Set: Increases damage and healing done by magical spells and effects by up to 25."}}},
+    }
+    local function idOf(l) return tonumber(tostring(l):match("item:(%d+)")) end
+    C_Item.GetItemInfoInstant = function(l)
+        local id = tonumber(l) or idOf(l)
+        local m = metaMap[id]
+        if m then return id, nil, nil, m.loc, nil, m.class, m.sub end
+    end
+    C_Item.GetItemInfo = function(l)
+        local id = idOf(l)
+        local m = metaMap[id]
+        if m then return "Item " .. id, l, 3, 60, 55, nil, nil, 1, m.loc, 1 end
+    end
+    C_Item.GetItemStats = function(l)
+        local m = metaMap[idOf(l)]
+        return m and m.stats or {}
+    end
+    C_TooltipInfo.GetHyperlink = function(l)
+        local m = metaMap[idOf(l)]
+        local lines = {}
+        for i, v in ipairs(m and m.lines or {}) do lines[i] = v end
+        -- Only the enchanted link (2505) carries +30 Spell Power enchant text.
+        if tostring(l):find(":2505:", 1, true) then
+            lines[#lines + 1] = {leftText="+30 Spell Power"}
+        end
+        return {lines=lines}
+    end
+    local wornSlots = {[1]=wornHelm, [5]=wornChest, [16]=wornStaff}
+    GetInventoryItemLink = function(_, slot) return wornSlots[slot] end
+    UF.db.cache = {at=time(), total=3, missing=0, prices={[ahStaff]=50000, [ahChest]=20000, [ahGloves]=30000}}
+    fire("AUCTION_HOUSE_SHOW")
+    UF.rank("forever scoring check")
+    advance(0)
+    local staffRow, chestRow
+    for _, r in ipairs(UF.rows) do
+        if r.link == ahStaff then staffRow = r end
+        if r.link == ahChest then chestRow = r end
+    end
+    check("worn +30 Spell Power enchant is stripped so stronger unenchanted AH staff shows as upgrade",
+        staffRow ~= nil and staffRow.gain > 15)
+    check("breaking an active 2pc set bonus (+20 SP) prevents a small +5 Int chest from looking like an upgrade",
+        chestRow == nil)
+
+    -- Completing a 2pc set bonus adds its value and surfaces setNote on the upgrade row.
+    metaMap[807] = {loc="INVTYPE_WRIST", class=4, sub=1, stats={ITEM_MOD_INTELLECT_SHORT=5},
+        lines={{leftText="Arcanist Regalia (1/8)"}, {leftText="(2) Set: Increases damage and healing done by magical spells and effects by up to 25."}}}
+    wornSlots = {[9]="|Hitem:807:::::::0:60|h[Set Wrists]|h", [10]="|Hitem:805:::::::0:60|h[Old Gloves]|h"}
+    metaMap[805].loc = "INVTYPE_HAND"
+    UF.rank("set activation check")
+    advance(0)
+    local glovesRow
+    for _, r in ipairs(UF.rows) do if r.link == ahGloves then glovesRow = r end end
+    check("completing a 2pc set bonus adds its score and attaches setNote",
+        glovesRow ~= nil and glovesRow.gain > 15 and glovesRow.setNote and glovesRow.setNote:find("Activates 2pc Arcanist Regalia", 1, true))
+    fire("AUCTION_HOUSE_CLOSED")
+
+    GetCombatRatingBonusForCombatRatingValue = oldGetRating
+    C_Item.GetItemInfoInstant, C_Item.GetItemInfo, C_Item.GetItemStats, C_TooltipInfo.GetHyperlink,
+        GetInventoryItemLink, C_ClassTalents, C_Traits, UF.db.cache = unpack(api, 1, 8)
+end
+-- WoW Forever Druid (Balance, Feral Cat, Feral Bear) & Hunter (BM, MM, Survival, Survival Melee) calibration suite.
+do
+    local api = {C_Item.GetItemInfoInstant,C_Item.GetItemInfo,C_Item.GetItemStats,C_TooltipInfo.GetHyperlink,
+        GetInventoryItemLink,C_ClassTalents,C_Traits,UF.db.cache}
+    local oldGetRating = GetCombatRatingBonusForCombatRatingValue
+    GetCombatRatingBonusForCombatRatingValue = nil
+
+    -- 1. Balance Druid: Eclipse Arcane/Nature split (61/39 at 60 vs Nature-heavy pre-20), Haste rating > Crit rating.
+    local bal15 = UF.levelModel("DRUID", 15, "Balance")
+    local bal60 = UF.levelModel("DRUID", 60, "Balance")
+    check("Balance shifts from Nature-dominant pre-20 to 61/39 Arcane/Nature at 60 with universal SP highest",
+        bal15.ITEM_MOD_NATURE_DAMAGE_DONE_SHORT > bal15.ITEM_MOD_ARCANE_DAMAGE_DONE_SHORT and
+        bal60.ITEM_MOD_ARCANE_DAMAGE_DONE_SHORT > bal60.ITEM_MOD_NATURE_DAMAGE_DONE_SHORT and
+        bal60.ITEM_MOD_SPELL_POWER_SHORT > bal60.ITEM_MOD_ARCANE_DAMAGE_DONE_SHORT * 1.5 and
+        (bal60.ITEM_MOD_HASTE_RATING_SHORT / 10) > (bal60.ITEM_MOD_CRIT_RATING_SHORT / 14))
+
+    local balUncapped = UF.customizeModel(bal60, {goal="dungeon", hitPct=5, talents={["Nature's Reach"]=2, ["Heart of the Wild"]=5, ["Eclipse"]=1}})
+    local balCapped = UF.customizeModel(bal60, {goal="dungeon", hitPct=13.5, talents={["Nature's Reach"]=2}})
+    check("Balance Nature's Reach (+4% Hit) counts toward 17% cap and Heart of the Wild boosts Intellect",
+        balCapped.ITEM_MOD_HIT_RATING_SHORT < balUncapped.ITEM_MOD_HIT_RATING_SHORT * 0.20 and
+        balUncapped.ITEM_MOD_INTELLECT_SHORT > bal60.ITEM_MOD_INTELLECT_SHORT * 1.08)
+
+    -- 2. Feral Attack Power parsing & isolation (Druid Feral only, ignored by Warrior/Hunter).
+    local cat60 = UF.levelModel("DRUID", 60, "Feral Cat")
+    local bear60 = UF.levelModel("DRUID", 60, "Feral Bear")
+    local prot60 = UF.levelModel("WARRIOR", 60, "Protection")
+    local mm60 = UF.levelModel("HUNTER", 60, "Marksmanship")
+    C_Item.GetItemStats = function() return {} end
+    C_TooltipInfo.GetHyperlink = function()
+        return {lines={{leftText="Equip: Increases attack power by 120 in Cat, Bear, Dire Bear, and Moonkin forms only."}}}
+    end
+    check("Feral Attack Power parses from tooltip and scores only for Feral Druids",
+        math.abs(UF.levelScore("feralmace", "INVTYPE_FINGER", cat60) - 120) < 1e-4 and
+        math.abs(UF.levelScore("feralmace", "INVTYPE_FINGER", bear60) - 120) < 1e-4 and
+        UF.levelScore("feralmace", "INVTYPE_FINGER", prot60) == 0 and
+        UF.levelScore("feralmace", "INVTYPE_FINGER", mm60) == 0)
+
+    -- 3. Feral Cat vs Feral Bear divergence & cap-aware scaling.
+    check("Feral Cat values Agi > Str and Weapon DPS; Feral Bear values Exp #1, Str > Agi, Armor/Stam/Def, no Parry/Block",
+        cat60.ITEM_MOD_AGILITY_SHORT > cat60.ITEM_MOD_STRENGTH_SHORT and
+        cat60.ITEM_MOD_DAMAGE_PER_SECOND_SHORT >= 12.0 and
+        cat60.ITEM_MOD_HIT_RATING_SHORT > cat60.ITEM_MOD_HASTE_RATING_SHORT * 1.8 and
+        bear60.ITEM_MOD_EXPERTISE_RATING_SHORT > bear60.ITEM_MOD_HIT_RATING_SHORT * 1.3 and
+        bear60.ITEM_MOD_STRENGTH_SHORT > bear60.ITEM_MOD_AGILITY_SHORT and
+        bear60.ITEM_MOD_STAMINA_SHORT > cat60.ITEM_MOD_STAMINA_SHORT * 2.5 and
+        bear60.RESISTANCE0_NAME > cat60.RESISTANCE0_NAME * 1.7 and
+        bear60.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT > 1.2 and
+        bear60.ITEM_MOD_PARRY_RATING_SHORT == 0 and bear60.ITEM_MOD_BLOCK_RATING_SHORT == 0)
+
+    local catExpLow = UF.customizeModel(cat60, {goal="dungeon", expertisePct=2})
+    local catExpCap = UF.customizeModel(cat60, {goal="dungeon", expertisePct=7.0})
+    local bearWithThick = UF.customizeModel(bear60, {goal="dungeon", expertisePct=2, defense=410, talents={["Thick Hide"]=3, ["Natural Reaction"]=3}})
+    local bearExpSoft = UF.customizeModel(bear60, {goal="dungeon", expertisePct=8.0, defense=445, talents={["Thick Hide"]=3, ["Natural Reaction"]=3}})
+    local bearExpHard = UF.customizeModel(bear60, {goal="dungeon", expertisePct=15.0, defense=445, talents={["Thick Hide"]=3, ["Natural Reaction"]=3}})
+    local bearNoThick = UF.customizeModel(bear60, {goal="dungeon", defense=410, talents={["Ferocity"]=5}})
+    check("Cat caps Expertise at 6.5% while Bear steps at 6.5%/14%, drops Def crit share past 440, and scales Defense with Thick Hide",
+        catExpCap.ITEM_MOD_EXPERTISE_RATING_SHORT < catExpLow.ITEM_MOD_EXPERTISE_RATING_SHORT * 0.20 and
+        bearExpSoft.ITEM_MOD_EXPERTISE_RATING_SHORT < bearWithThick.ITEM_MOD_EXPERTISE_RATING_SHORT * 0.65 and
+        bearExpSoft.ITEM_MOD_EXPERTISE_RATING_SHORT > bearExpHard.ITEM_MOD_EXPERTISE_RATING_SHORT * 3 and
+        bearExpSoft.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT < bearWithThick.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT and
+        bearNoThick.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT < bearWithThick.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT * 0.78)
+
+    -- Feral Cat & Bear Item Duels.
+    C_Item.GetItemStats = function(link)
+        if link == "highDpsPole" then return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=65, ITEM_MOD_AGILITY_SHORT=15}
+        elseif link == "statStick" then return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=45, ITEM_MOD_AGILITY_SHORT=25, ITEM_MOD_STRENGTH_SHORT=10}
+        elseif link == "bearRing" then return {ITEM_MOD_STAMINA_SHORT=20, RESISTANCE0_NAME=250, ITEM_MOD_DEFENSE_SKILL_RATING_SHORT=15, ITEM_MOD_EXPERTISE_RATING_SHORT=10}
+        else return {ITEM_MOD_AGILITY_SHORT=22, ITEM_MOD_CRIT_RATING_SHORT=14, ITEM_MOD_HASTE_RATING_SHORT=10} end
+    end
+    C_TooltipInfo.GetHyperlink = function() return {lines={{rightText="Speed 3.20"}}} end
+    check("Feral Cat lv 60 weapon duel: high Weapon DPS polearm beats lower-DPS stat stick",
+        UF.levelScore("highDpsPole", "INVTYPE_2HWEAPON", cat60)[16] > UF.levelScore("statStick", "INVTYPE_2HWEAPON", cat60)[16])
+    check("Feral ring duel: Bear prefers Stam/Armor/Def/Exp ring while Cat prefers Agi/Crit/Haste ring",
+        UF.levelScore("bearRing", "INVTYPE_FINGER", bear60) > UF.levelScore("catRing", "INVTYPE_FINGER", bear60) and
+        UF.levelScore("catRing", "INVTYPE_FINGER", cat60) > UF.levelScore("bearRing", "INVTYPE_FINGER", cat60))
+
+    -- 4. Hunter 4-spec divergence (BM, MM, Survival Weave, Survival Melee).
+    local bm60 = UF.levelModel("HUNTER", 60, "Beast Mastery")
+    local surv60 = UF.levelModel("HUNTER", 60, "Survival")
+    local survMelee60 = UF.levelModel("HUNTER", 60, "Survival Melee")
+    check("Hunter specs have distinct Forever priorities across BM, MM, Survival Weave, and Survival Melee",
+        mm60.ITEM_MOD_HASTE_RATING_SHORT > bm60.ITEM_MOD_HASTE_RATING_SHORT * 1.25 and
+        mm60.ITEM_MOD_STRENGTH_SHORT == 0 and mm60.ITEM_MOD_EXPERTISE_RATING_SHORT == 0 and
+        bm60.ITEM_MOD_INTELLECT_SHORT > mm60.ITEM_MOD_INTELLECT_SHORT and
+        surv60.ITEM_MOD_MANA_REGENERATION_SHORT > mm60.ITEM_MOD_MANA_REGENERATION_SHORT * 2.5 and
+        survMelee60.ITEM_MOD_EXPERTISE_RATING_SHORT > survMelee60.ITEM_MOD_CRIT_RATING_SHORT and
+        survMelee60.ITEM_MOD_DAMAGE_PER_SECOND_SHORT > 14 and
+        survMelee60.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED <= 1.0 and
+        survMelee60.ITEM_MOD_RANGED_ATTACK_POWER_SHORT < 0.15)
+
+    -- Hunter Talent-Node & Cap-Aware customization.
+    local mmCareful = UF.customizeModel(mm60, {goal="dungeon", hitPct=2, talents={["Careful Aim"]=3, ["Lone Wolf"]=1, ["Mortal Shots"]=5}})
+    local survSureCapped = UF.customizeModel(surv60, {goal="dungeon", hitPct=5.5, expertisePct=7.0, talents={["Surefooted"]=3, ["Lightning Reflexes"]=5}})
+    local survMeleePred = UF.customizeModel(survMelee60, {goal="dungeon", hitPct=2, expertisePct=2, talents={["Predator's Edge"]=3, ["Lightning Reflexes"]=5}})
+    check("Hunter talents scale Careful Aim (Int), Lone Wolf (RDPS/Haste), Surefooted (+3% Hit cap), and Predator's Edge (OH DPS)",
+        mmCareful.ITEM_MOD_INTELLECT_SHORT > mm60.ITEM_MOD_INTELLECT_SHORT * 1.3 and
+        mmCareful.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED > mm60.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED and
+        survSureCapped.ITEM_MOD_HIT_RATING_SHORT < surv60.ITEM_MOD_HIT_RATING_SHORT * 0.25 and
+        survSureCapped.ITEM_MOD_EXPERTISE_RATING_SHORT < surv60.ITEM_MOD_EXPERTISE_RATING_SHORT * 0.20 and
+        survMeleePred.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_OH > survMelee60.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_OH * 1.3)
+
+    -- Hunter Item Duels: MM slow xbow vs fast bow; MM melee stat stick; Survival Melee ranged stat stick & slow MH / fast OH.
+    C_Item.GetItemStats = function(link)
+        if link == "slowXbow" or link == "fastBow" then return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=52}
+        elseif link == "rangedStatStick" then return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=38, ITEM_MOD_AGILITY_SHORT=18, ITEM_MOD_CRIT_RATING_SHORT=14}
+        elseif link == "statlessBow" then return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=58}
+        else return {ITEM_MOD_DAMAGE_PER_SECOND_SHORT=48} end
+    end
+    C_TooltipInfo.GetHyperlink = function(link)
+        if link == "slowXbow" then return {lines={{rightText="Speed 3.20"}}}
+        elseif link == "fastBow" then return {lines={{rightText="Speed 1.90"}}}
+        elseif link == "slowMH" then return {lines={{rightText="Speed 2.60"}}}
+        else return {lines={{rightText="Speed 1.50"}}} end
+    end
+    check("MM Hunter ranged duel: slow 3.2-speed crossbow beats fast 1.9-speed bow of equal DPS",
+        UF.levelScore("slowXbow", "INVTYPE_RANGEDRIGHT", mm60)[18] > UF.levelScore("fastBow", "INVTYPE_RANGEDRIGHT", mm60)[18])
+    check("Survival Melee duels: Agi/Crit bow beats statless high-DPS bow, and prefers slow MH / fast OH",
+        UF.levelScore("rangedStatStick", "INVTYPE_RANGED", survMelee60)[18] > UF.levelScore("statlessBow", "INVTYPE_RANGED", survMelee60)[18] and
+        UF.levelScore("slowMH", "INVTYPE_WEAPON", survMelee60)[16] > UF.levelScore("fastOH", "INVTYPE_WEAPON", survMelee60)[16] and
+        UF.levelScore("fastOH", "INVTYPE_WEAPON", survMelee60)[17] > UF.levelScore("slowMH", "INVTYPE_WEAPON", survMelee60)[17])
+
+    -- 5. Sub-spec auto-detection via C_Traits active talent nodes (Feral Bear vs Cat, Survival Melee vs Weave, BM vs MM).
+    local mockTrees, mockNodes = {0, 31, 0}, {}
+    C_ClassTalents = {GetActiveConfigID = function() return 91 end}
+    C_Traits = {
+        GetConfigInfo = function() return {treeIDs={202}} end,
+        GetGroupDisplayInfoByTreeID = function() return {{groupID=1,orderIndex=0},{groupID=2,orderIndex=1},{groupID=3,orderIndex=2}} end,
+        GetGroupCurrencyInfo = function()
+            return {{traitNodeGroupID=1,currencyInfos={{spent=mockTrees[1]}}},
+                    {traitNodeGroupID=2,currencyInfos={{spent=mockTrees[2]}}},
+                    {traitNodeGroupID=3,currencyInfos={{spent=mockTrees[3]}}}}
+        end,
+        GetTreeNodes = function()
+            local ids = {}
+            for i = 1, #mockNodes do ids[i] = i end
+            return ids
+        end,
+        GetNodeInfo = function(_, nodeID) return {activeRank = mockNodes[nodeID].rank, entryIDs = {nodeID}} end,
+        GetEntryInfo = function(_, entryID) return {definitionID = entryID} end,
+        GetDefinitionInfo = function(defID) return {overrideName = mockNodes[defID].name} end,
+    }
+    mockNodes = {{name="Thick Hide", rank=3}, {name="Natural Reaction", rank=3}}
+    check("Druid Feral Bear auto-detects from Thick Hide + Natural Reaction without Savage Roar",
+        UF.talentProfile("DRUID") == "Feral Bear")
+    mockNodes = {{name="Thick Hide", rank=3}, {name="Natural Reaction", rank=3}, {name="Savage Roar", rank=1}}
+    check("Druid Feral Cat auto-detects when Savage Roar is taken",
+        UF.talentProfile("DRUID") == "Feral Cat")
+    mockTrees, mockNodes = {31, 20, 0}, {}
+    check("Hunter auto-detects Beast Mastery when BM tree leads", UF.talentProfile("HUNTER") == "Beast Mastery")
+    mockTrees = {5, 31, 15}
+    check("Hunter auto-detects Marksmanship when MM tree leads", UF.talentProfile("HUNTER") == "Marksmanship")
+    mockTrees, mockNodes = {0, 10, 34}, {{name="Surefooted", rank=3}}
+    check("Hunter auto-detects Survival (Weave) by default in Survival tree", UF.talentProfile("HUNTER") == "Survival")
+    mockNodes = {{name="Predator's Edge", rank=3}, {name="Lacerating Strikes", rank=2}}
+    check("Hunter auto-detects Survival Melee when Predator's Edge / Lacerating Strikes are taken",
+        UF.talentProfile("HUNTER") == "Survival Melee")
+
+    GetCombatRatingBonusForCombatRatingValue = oldGetRating
+    C_Item.GetItemInfoInstant, C_Item.GetItemInfo, C_Item.GetItemStats, C_TooltipInfo.GetHyperlink,
+        GetInventoryItemLink, C_ClassTalents, C_Traits, UF.db.cache = unpack(api, 1, 8)
 end
 print(n .. " checks passed")

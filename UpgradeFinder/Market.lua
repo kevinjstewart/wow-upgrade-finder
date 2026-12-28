@@ -220,20 +220,36 @@ end
 
 -- A link's stats and requirements never change, but the client can evict
 -- their data while a scan loads thousands of other items. Remember results
--- for one class, profile, level and dual-wield state so rechecks cannot
--- stall on data that has already been read once.
-local cacheKey, scored, described = nil, {}, {}
+-- for one class, profile, level, dual-wield and character context so rechecks
+-- cannot stall on data that has already been read once.
+local cacheKey, scored, scoredMeta, described = nil, {}, {}, {}
+local lastContextKey
 local function useCache(key)
-    if key ~= cacheKey then cacheKey, scored, described = key, {}, {} end
+    if key ~= cacheKey then cacheKey, scored, scoredMeta, described = key, {}, {}, {} end
 end
 
 local function scoreOf(link, loc, model)
     local points = scored[link]
     if points == nil then
-        points = UF.levelScore(link, loc, model)
+        local meta
+        points, meta = UF.levelScore(link, loc, model)
         scored[link] = points
+        scoredMeta[link] = meta
     end
-    return points
+    return points, scoredMeta[link]
+end
+
+-- Content goal controls boss-cap vs solo leveling weights ("auto", "solo", "dungeon").
+function UF.goal()
+    local g = db and db.goal
+    if g == "solo" or g == "dungeon" then return g, false end
+    return "auto", true
+end
+
+function UF.setGoal(goal)
+    if not db then return end
+    db.goal = (goal == "solo" or goal == "dungeon") and goal or nil
+    UF.rank("goal changed")
 end
 
 -- Tanks need a shield. Other profiles compare every setup unless the player
@@ -317,8 +333,8 @@ end
 -- Earlier versions persisted a general stat preference. Only carry it forward
 -- when we can map its meaning to a profile available to this class and level.
 local legacyProfiles = {
-    DRUID={Caster="Balance", Agility="Feral Combat", Tank="Feral Combat"},
-    HUNTER={Hunter="Beast Mastery/Marksmanship"},
+    DRUID={Caster="Balance", Agility="Feral Cat", Tank="Feral Bear", ["Feral Combat"]="Feral Cat"},
+    HUNTER={Hunter="Beast Mastery", ["Beast Mastery/Marksmanship"]="Beast Mastery"},
     MAGE={Caster="Mage"},
     PALADIN={Strength="Retribution", Tank="Protection"},
     PRIEST={Caster="Shadow", Healer="Discipline"},
@@ -353,7 +369,13 @@ local function activeModel(level)
         model, label = UF.warlockModel(model)
     end
     UF.profileLabel = label or db.profile
-    return model, level
+    if not model then
+        lastContextKey = nil
+        return nil, level
+    end
+    local ctx = UF.playerContext(model, UF.goal())
+    lastContextKey = UF.contextCacheKey(ctx)
+    return UF.customizeModel(model, ctx), level, ctx
 end
 
 -- Score every slot the item could occupy in a final loadout. A shield or
@@ -427,13 +449,30 @@ function UF.shoppingPlan(budget)
     return current.rows,0,0,false
 end
 
+local function recordSetBonuses(setBonusScore, meta, model)
+    if not meta or not meta.setName or not meta.setBonuses then return end
+    local byNeed = setBonusScore[meta.setName]
+    if not byNeed then
+        byNeed = {}
+        setBonusScore[meta.setName] = byNeed
+    end
+    for _, bonus in ipairs(meta.setBonuses) do
+        if bonus.need and not byNeed[bonus.need] then
+            byNeed[bonus.need] = UF.scoreStats(bonus.stats, model)
+        end
+    end
+end
+
 local function equipment(model, dual, playerLevel, ids, style)
     local gear, pending, count = {}, {}, 0
+    local setCounts, setBonusScore = {}, {}
     for slot = 1,18 do
         local link = GetInventoryItemLink("player", slot)
         if link then
             local id, _, _, loc, _, classID, subID = item.GetItemInfoInstant(link)
-            local scores = UF.slots[loc] and scoreOf(link, loc, model) or nil
+            local baseLink = UF.stripEnchant(link)
+            local scores, meta
+            if UF.slots[loc] then scores, meta = scoreOf(baseLink, loc, model) end
             local points = scores
             if type(scores) == "table" then points = scores[slot] end
             count = count+1
@@ -444,8 +483,13 @@ local function equipment(model, dual, playerLevel, ids, style)
             local canUseOffhand = dual and loc == "INVTYPE_WEAPON" and
                 UF.levelingUsable(id,"INVTYPE_WEAPONOFFHAND",classID,subID,model,playerLevel,dual)
             local group, limit = limitGroup(link)
+            local setName = meta and meta.setName
+            if setName then
+                setCounts[setName] = (setCounts[setName] or 0) + 1
+                recordSetBonuses(setBonusScore, meta, model)
+            end
             gear[slot] = {link=link,group=group,limit=limit,loc=loc,points=points,
-                scores=eligibleScores(scores,loc,canUseOffhand,style)}
+                setName=setName,scores=eligibleScores(scores,loc,canUseOffhand,style)}
             -- Worn weapons outside the chosen setup are due to be replaced.
             -- They count as an empty slot and never block the other hand.
             if points and not UF.weaponFits(style,loc,slot) then
@@ -453,7 +497,56 @@ local function equipment(model, dual, playerLevel, ids, style)
             end
         end
     end
-    return gear, count, table.concat(pending,",")
+    return gear, count, table.concat(pending,","), setCounts, setBonusScore
+end
+
+local function effectSummary(meta)
+    if not meta then return end
+    if meta.hasProc and meta.hasOnUse then return "Also has unscored Use and proc effects" end
+    if meta.hasProc then return "Also has an unscored proc effect" end
+    if meta.hasOnUse then return "Also has an unscored Use effect" end
+end
+
+local function setDeltaForSlot(slot, loc, gear, meta, setCounts, setBonusScore, model)
+    local worn = gear[slot]
+    local wornSet = worn and worn.setName
+    local offSet = loc == "INVTYPE_2HWEAPON" and gear[17] and gear[17].setName or nil
+    local candSet = meta and meta.setName
+    if not wornSet and not offSet and not candSet then return 0 end
+    if candSet then recordSetBonuses(setBonusScore, meta, model) end
+
+    local delta = 0
+    local notes = {}
+    local removed = {}
+    if wornSet and wornSet ~= candSet then removed[wornSet] = (removed[wornSet] or 0) + 1 end
+    if offSet and offSet ~= candSet then removed[offSet] = (removed[offSet] or 0) + 1 end
+    for name, drop in pairs(removed) do
+        local before = setCounts[name] or 0
+        local after = before - drop
+        local byNeed = setBonusScore[name]
+        if byNeed then
+            for need, val in pairs(byNeed) do
+                if val > 0 and before >= need and after < need then
+                    delta = delta - val
+                    notes[#notes+1] = ("Breaks %dpc %s bonus (-%.1f)"):format(need, name, val)
+                end
+            end
+        end
+    end
+    if candSet and candSet ~= wornSet and candSet ~= offSet then
+        local before = setCounts[candSet] or 0
+        local after = before + 1
+        local byNeed = setBonusScore[candSet]
+        if byNeed then
+            for need, val in pairs(byNeed) do
+                if val > 0 and before < need and after >= need then
+                    delta = delta + val
+                    notes[#notes+1] = ("Activates %dpc %s bonus (+%.1f)"):format(need, candSet, val)
+                end
+            end
+        end
+    end
+    return delta, #notes > 0 and table.concat(notes, "; ") or nil
 end
 
 -- Wear the best combination of bought items on top of the equipped gear.
@@ -537,7 +630,7 @@ function UF.rank(reason, level, parent, scanStarted)
     local todo, rows, candidates = {}, {}, {}
     local cursor, pending, results = 1, {}, {}
     local skipped = 0
-    local gear, link
+    local gear, setCounts, setBonusScore, link
     local stage = "prepare"
     local nextProgress = GetTime()+2
     -- Everything here depends only on the link and the cache key.
@@ -557,9 +650,9 @@ function UF.rank(reason, level, parent, scanStarted)
             if not C_PlayerInfo.CanUseItem(id) or not UF.levelingUsable(id,loc,classID,subID,model,playerLevel,dual) then
                 known = {skip="ineligible"}
             else
-                local points = scoreOf(link,loc,model)
+                local points, meta = scoreOf(link,loc,model)
                 if not points then return nil,"stats" end
-                known = {id=id,name=name,icon=icon,loc=loc,points=points,
+                known = {id=id,name=name,icon=icon,loc=loc,points=points,meta=meta,
                     canUseOffhand=dual and UF.levelingUsable(id,"INVTYPE_WEAPONOFFHAND",classID,subID,model,playerLevel,dual)}
             end
         end
@@ -614,15 +707,38 @@ function UF.rank(reason, level, parent, scanStarted)
             if gear[slot] and not gear[slot].points then return false,"equippedStats" end
         end
         if loc == "INVTYPE_2HWEAPON" and gear[17] and not gear[17].points then return false,"equippedStats" end
+        -- Apply per-slot set-bonus activation/break deltas relative to worn gear.
+        local adjustedPoints, setNotes = points, nil
+        if setCounts and (next(setCounts) or (known.meta and known.meta.setName)) then
+            local perSlot = {}
+            local anyDelta = false
+            for _, slot in ipairs(UF.slots[loc]) do
+                local basePts = type(points) == "table" and points[slot] or points
+                if basePts then
+                    local delta, note = setDeltaForSlot(slot, loc, gear, known.meta, setCounts, setBonusScore, model)
+                    perSlot[slot] = basePts + delta
+                    if delta ~= 0 then
+                        anyDelta = true
+                        if offer.scores[slot] then offer.scores[slot] = offer.scores[slot] + delta end
+                    end
+                    if note then
+                        setNotes = setNotes or {}
+                        setNotes[slot] = note
+                    end
+                end
+            end
+            if anyDelta then adjustedPoints = perSlot end
+        end
         candidates[#candidates+1] = offer
-        local gain, slot, percent = UF.compare(loc, points, gear, canUseOffhand, offer.group, offer.limit)
+        local gain, slot, percent = UF.compare(loc, adjustedPoints, gear, canUseOffhand, offer.group, offer.limit)
         if gain then
             -- Multiple auction links can differ only in instance ID. Collapse
             -- equivalent choices after scoring the actual variant.
             local key = table.concat({id, name, slot, gain}, "/")
             if not rows[key] or price < rows[key].price then
                 rows[key] = {link=link, name=name, icon=icon, price=price, gain=gain, percent=percent, slot=slot,
-                    old=gear[slot] and gear[slot].link, off=loc == "INVTYPE_2HWEAPON" and gear[17] and gear[17].link}
+                    old=gear[slot] and gear[slot].link, off=loc == "INVTYPE_2HWEAPON" and gear[17] and gear[17].link,
+                    setNote=setNotes and setNotes[slot], effectNote=effectSummary(known.meta)}
             end
         end
         return true,gain and "upgrade" or "noGain"
@@ -640,7 +756,7 @@ function UF.rank(reason, level, parent, scanStarted)
         if not gear then
             local equipped, missingSlots
             stage = "read equipment"
-            gear, equipped, missingSlots = equipment(model,dual,playerLevel,current.ids,style)
+            gear, equipped, missingSlots, setCounts, setBonusScore = equipment(model,dual,playerLevel,current.ids,style)
             addBought()
             local write = current.pass == 1 and log or progress
             write(context,"Equipped gear read","pass=%d equipped=%d bought=%d weapons=%s missingScoreSlots=%s",
@@ -760,13 +876,14 @@ function UF.rank(reason, level, parent, scanStarted)
         end
     end
     run(function()
-        model, playerLevel = activeModel(level)
+        local ctx
+        model, playerLevel, ctx = activeModel(level)
         if not model or not cache then
             ranking, UF.ranking = nil,false
             log(context,"Comparison skipped","reason=%s level=%d",model and "no saved prices" or "no profile",playerLevel)
             if not model then
                 commitDraft(cache)
-                status("No leveling profile available for level " .. playerLevel .. " (profiles cover levels 1–59).",context)
+                status("No profile available for level " .. playerLevel .. " (profiles cover levels 1–60).",context)
             else
                 UF.draw(context)
             end
@@ -775,11 +892,11 @@ function UF.rank(reason, level, parent, scanStarted)
         style = UF.weaponStyle()
         dual = (C_SpellBook and C_SpellBook.IsSpellKnown and C_SpellBook.IsSpellKnown(674))
             or (IsPlayerSpell and IsPlayerSpell(674)) or (IsSpellKnown and IsSpellKnown(674))
-        useCache(table.concat({select(2,UnitClass("player")),UF.profileLabel,playerLevel,tostring(not not dual)},":"))
+        useCache(table.concat({select(2,UnitClass("player")),UF.profileLabel,playerLevel,tostring(not not dual),UF.contextCacheKey(ctx)},":"))
         for priceLink in pairs(cache.prices) do todo[#todo+1] = priceLink end
         current.total, current.initial = #todo,#todo
-        log(context,"Comparison input","profile=%s level=%d dualWield=%s variants=%d snapshotAge=%ds",
-            UF.profileLabel,playerLevel,tostring(not not dual),#todo,time()-cache.at)
+        log(context,"Comparison input","profile=%s level=%d goal=%s dualWield=%s variants=%d snapshotAge=%ds",
+            UF.profileLabel,playerLevel,UF.goal(),tostring(not not dual),#todo,time()-cache.at)
         if visit then rankBatch() end
         if ranking == current then UF.draw(context) end
     end)
@@ -1370,9 +1487,9 @@ local function onEvent(event, name, success)
                 if class == "MAGE" then db.profile = "Mage"
                 elseif class == "WARLOCK" then db.profile = "Warlock" end
             end
-            local prevProfile, prevLabel = db.profile, UF.profileLabel
+            local prevProfile, prevLabel, prevCtx = db.profile, UF.profileLabel, lastContextKey
             activeModel()
-            if (prevProfile ~= db.profile or prevLabel ~= UF.profileLabel) and visit and (marketOpened or UF.visible()) then
+            if (prevProfile ~= db.profile or prevLabel ~= UF.profileLabel or prevCtx ~= lastContextKey) and visit and (marketOpened or UF.visible()) then
                 UF.rank("talents changed")
             end
         end
