@@ -971,6 +971,8 @@ local function widget()
         SetText=function(self,text) self.text=text texts[text]=true end,
         SetValue=function(self,value) self.value=value end,
         GetValue=function(self) return self.value end,
+        SetChecked=function(self,checked) self.checked=checked and true or false end,
+        GetChecked=function(self) return self.checked == true end,
         GetWidth=function() return 650 end,
         GetHeight=function() return 70 end,
         SetShown=function(self,shown)
@@ -1654,6 +1656,7 @@ do
         return function() calls[name] = (calls[name] or 0)+1 end
     end
     local S = {HandleIcon=count("icon"),HandleScrollBar=count("scrollbar"),HandleTab=count("tab"),
+        HandleCheckBox=count("checkbox"),
         HandleEditBox=function(_,box) calls.input=(calls.input or 0)+1 box.backdrop=widget() end,
         HandleButton=function() calls.button=(calls.button or 0)+1 if breakButtons then error("skin changed") end end}
     local skins = {enable=true,auctionhouse=false}
@@ -1680,7 +1683,7 @@ do
     check("ElvUI's disabled Auction House skin leaves the finder alone",open() and next(calls) == nil)
     skins.auctionhouse = true
     check("ElvUI skins every kind of control without errors",open() and calls.input == 3 and calls.tab == 1 and
-        calls.scrollbar == 1 and calls.button > 5 and calls.icon > 1 and not logged("ElvUI skin failed"))
+        calls.scrollbar == 1 and calls.checkbox == 1 and calls.button > 5 and calls.icon > 1 and not logged("ElvUI skin failed"))
     breakButtons = true
     check("a changed ElvUI is logged and the finder still opens",
         open() and calls.tab == 1 and logged("ElvUI skin failed","kind=button"))
@@ -2125,5 +2128,182 @@ do
     GetCombatRatingBonusForCombatRatingValue = oldGetRating
     C_Item.GetItemInfoInstant, C_Item.GetItemInfo, C_Item.GetItemStats, C_TooltipInfo.GetHyperlink,
         GetInventoryItemLink, C_ClassTalents, C_Traits, UF.db.cache = unpack(api, 1, 8)
+end
+
+-- Balanced leveling mode: checkbox state, cache key, cap preservation, and all 9 classes.
+do
+    local function modelPair(cls, lv, spec, extraCtx)
+        local base = UF.levelModel(cls, lv, spec)
+        local stdCtx, balCtx = {goal = "solo", balanced = false}, {goal = "solo", balanced = true}
+        if extraCtx then
+            for k, v in pairs(extraCtx) do stdCtx[k] = v; balCtx[k] = v end
+        end
+        return UF.customizeModel(base, stdCtx), UF.customizeModel(base, balCtx)
+    end
+
+    -- Cache key and toggle API
+    check("balanced flag changes contextCacheKey",
+        UF.contextCacheKey({goal="auto", balanced=false}) ~= UF.contextCacheKey({goal="auto", balanced=true}))
+    check("balanced defaults to off and toggles cleanly", not UF.balanced())
+    UF.setBalanced(true)
+    check("UF.setBalanced(true) persists on UF.db", UF.balanced() and UF.db.balanced == true)
+    UF.setBalanced(false)
+    check("UF.setBalanced(false) clears UF.db.balanced", not UF.balanced() and UF.db.balanced == nil)
+
+    -- 1. Mage (Frost, Fire, Arcane): Eagle/Owl beat pure glass-cannon Wrath; balanced blue beats both; wand stays relevant.
+    local frostStd, frostBal = modelPair("MAGE", 40, "Frost Mage")
+    local frozenWrath = {ITEM_MOD_FROST_DAMAGE_DONE_SHORT = 21}
+    local eagle = {ITEM_MOD_INTELLECT_SHORT = 9, ITEM_MOD_STAMINA_SHORT = 9}
+    local balancedBlue = {ITEM_MOD_INTELLECT_SHORT = 8, ITEM_MOD_STAMINA_SHORT = 7, ITEM_MOD_SPELL_POWER_SHORT = 10}
+    check("Frost Mage balanced: Eagle beats pure Frozen Wrath, and balanced dungeon blue beats both",
+        UF.scoreStats(frozenWrath, frostStd) > UF.scoreStats(eagle, frostStd) and
+        UF.scoreStats(eagle, frostBal) > UF.scoreStats(frozenWrath, frostBal) and
+        UF.scoreStats(balancedBlue, frostBal) > UF.scoreStats(eagle, frostBal) and
+        frostBal.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED > frostStd.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED)
+
+    local fireStd, fireBal = modelPair("MAGE", 40, "Fire Mage")
+    local fieryWrath = {ITEM_MOD_FIRE_DAMAGE_DONE_SHORT = 21}
+    local owl = {ITEM_MOD_INTELLECT_SHORT = 9, ITEM_MOD_SPIRIT_SHORT = 9}
+    check("Fire Mage balanced: Owl beats pure Fiery Wrath and boosts Spirit/Int/Stam",
+        UF.scoreStats(fieryWrath, fireStd) > UF.scoreStats(owl, fireStd) and
+        UF.scoreStats(owl, fireBal) > UF.scoreStats(fieryWrath, fireBal))
+
+    local _, frostBalCapped = modelPair("MAGE", 60, "Frost Mage", {goal = "dungeon", hitPct = 17.5})
+    local _, frostBalUncapped = modelPair("MAGE", 60, "Frost Mage", {goal = "dungeon", hitPct = 0})
+    check("Balanced mode still honors spell hit cap tapering",
+        frostBalCapped.ITEM_MOD_HIT_SPELL_RATING_SHORT < frostBalUncapped.ITEM_MOD_HIT_SPELL_RATING_SHORT * 0.2)
+
+    -- 2. Warlock: Stamina (Life Tap) & Spirit/Int Eagle/Whale beat pure Shadow Wrath.
+    local lockStd, lockBal = modelPair("WARLOCK", 40, "Shadow Warlock")
+    local shadowWrath = {ITEM_MOD_SHADOW_DAMAGE_DONE_SHORT = 21}
+    local whale = {ITEM_MOD_STAMINA_SHORT = 9, ITEM_MOD_SPIRIT_SHORT = 9}
+    check("Warlock balanced: Eagle and Whale beat pure Shadow Wrath while preserving Life Tap Stam priority",
+        UF.scoreStats(shadowWrath, lockStd) > UF.scoreStats(eagle, lockStd) and
+        UF.scoreStats(eagle, lockBal) > UF.scoreStats(shadowWrath, lockBal) and
+        UF.scoreStats(whale, lockBal) > UF.scoreStats(shadowWrath, lockBal) and
+        lockBal.ITEM_MOD_STAMINA_SHORT > lockBal.ITEM_MOD_INTELLECT_SHORT)
+
+    -- 3. Priest: Spirit Tap Owl & Wand DPS beat pure Shadow Wrath.
+    local priestStd, priestBal = modelPair("PRIEST", 40, "Shadow")
+    check("Priest balanced: Owl beats pure Shadow Wrath and boosts Spirit/Wand/Healing",
+        UF.scoreStats(shadowWrath, priestStd) > UF.scoreStats(owl, priestStd) and
+        UF.scoreStats(owl, priestBal) > UF.scoreStats(shadowWrath, priestBal) and
+        priestBal.ITEM_MOD_SPIRIT_SHORT > priestStd.ITEM_MOD_SPIRIT_SHORT and
+        priestBal.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED > priestStd.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED)
+
+    -- 4. Druid: Balance Leather Eagle beats Cloth SP; Feral Cat Monkey/Wolf beat pure Agi/AP; Feral Bear boosts Spirit/HoT sustain.
+    local balStd, balBal = modelPair("DRUID", 40, "Balance")
+    local clothSP = {ITEM_MOD_SPELL_POWER_SHORT = 20, RESISTANCE0_NAME = 60}
+    local leatherEagle = {ITEM_MOD_INTELLECT_SHORT = 9, ITEM_MOD_STAMINA_SHORT = 9, RESISTANCE0_NAME = 140}
+    check("Balance Druid balanced: Leather Eagle beats glass-cannon Cloth Spell Power",
+        UF.scoreStats(clothSP, balStd) > UF.scoreStats(leatherEagle, balStd) and
+        UF.scoreStats(leatherEagle, balBal) > UF.scoreStats(clothSP, balBal))
+
+    local catStd, catBal = modelPair("DRUID", 40, "Feral Cat")
+    local agi14 = {ITEM_MOD_AGILITY_SHORT = 14}
+    local power28 = {ITEM_MOD_ATTACK_POWER_SHORT = 28}
+    local monkey = {ITEM_MOD_AGILITY_SHORT = 9, ITEM_MOD_STAMINA_SHORT = 9}
+    local wolf = {ITEM_MOD_AGILITY_SHORT = 9, ITEM_MOD_SPIRIT_SHORT = 9}
+    check("Feral Cat balanced: Monkey beats pure Agi, Wolf beats pure AP, and Weapon DPS stays untouched",
+        UF.scoreStats(agi14, catStd) > UF.scoreStats(monkey, catStd) and
+        UF.scoreStats(monkey, catBal) > UF.scoreStats(agi14, catBal) and
+        UF.scoreStats(wolf, catBal) > UF.scoreStats(power28, catBal) and
+        catBal.ITEM_MOD_DAMAGE_PER_SECOND_SHORT == catStd.ITEM_MOD_DAMAGE_PER_SECOND_SHORT)
+
+    local bearStd, bearBal = modelPair("DRUID", 40, "Feral Bear")
+    check("Feral Bear balanced: boosts Spirit/Int/Stam/Armor/Dodge for zero-downtime HoTs",
+        bearBal.ITEM_MOD_SPIRIT_SHORT > bearStd.ITEM_MOD_SPIRIT_SHORT * 2 and
+        bearBal.ITEM_MOD_STAMINA_SHORT > bearStd.ITEM_MOD_STAMINA_SHORT and
+        bearBal.RESISTANCE0_NAME > bearStd.RESISTANCE0_NAME)
+
+    -- 5. Warrior: Bear beats pure Strength, Boar beats pure AP, Mail/Plate Armor & Spirit HP regen boosted, Weapon DPS untouched.
+    local warStd, warBal = modelPair("WARRIOR", 40, "Arms/Fury")
+    local str14 = {ITEM_MOD_STRENGTH_SHORT = 14}
+    local bear = {ITEM_MOD_STRENGTH_SHORT = 9, ITEM_MOD_STAMINA_SHORT = 9}
+    local boar = {ITEM_MOD_STRENGTH_SHORT = 9, ITEM_MOD_SPIRIT_SHORT = 9}
+    check("Arms/Fury Warrior balanced: Bear beats pure Str, Boar beats pure AP, Weapon DPS untouched",
+        UF.scoreStats(str14, warStd) > UF.scoreStats(bear, warStd) and
+        UF.scoreStats(bear, warBal) > UF.scoreStats(str14, warBal) and
+        UF.scoreStats(boar, warBal) > UF.scoreStats(power28, warBal) and
+        warBal.RESISTANCE0_NAME > warStd.RESISTANCE0_NAME * 1.5 and
+        warBal.ITEM_MOD_DAMAGE_PER_SECOND_SHORT == warStd.ITEM_MOD_DAMAGE_PER_SECOND_SHORT)
+
+    local pWarStd, pWarBal = modelPair("WARRIOR", 40, "Protection")
+    check("Prot Warrior balanced: boosts Spirit/HP5 regen, Block/Avoidance, and Armor",
+        pWarBal.ITEM_MOD_SPIRIT_SHORT > pWarStd.ITEM_MOD_SPIRIT_SHORT * 3 and
+        pWarBal.ITEM_MOD_BLOCK_VALUE_SHORT > pWarStd.ITEM_MOD_BLOCK_VALUE_SHORT)
+
+    -- 6. Rogue: Monkey beats pure AP and pure Agi, Parry/Spirit/HP5 boosted, Weapon DPS untouched.
+    local rogStd, rogBal = modelPair("ROGUE", 40, "Combat")
+    check("Combat Rogue balanced: Monkey beats pure AP and pure Agi, Weapon DPS untouched",
+        UF.scoreStats(power28, rogStd) > UF.scoreStats(monkey, rogStd) and
+        UF.scoreStats(monkey, rogBal) > UF.scoreStats(power28, rogBal) and
+        UF.scoreStats(monkey, rogBal) > UF.scoreStats(agi14, rogBal) and
+        rogBal.ITEM_MOD_PARRY_RATING_SHORT > rogStd.ITEM_MOD_PARRY_RATING_SHORT and
+        rogBal.ITEM_MOD_DAMAGE_PER_SECOND_SHORT == rogStd.ITEM_MOD_DAMAGE_PER_SECOND_SHORT)
+
+    -- 7. Hunter: Falcon/Monkey beat pure Agi, Spirit/MP5 boosted, Ranged DPS untouched.
+    local bmStd, bmBal = modelPair("HUNTER", 40, "Beast Mastery")
+    local mmStd, mmBal = modelPair("HUNTER", 40, "Marksmanship")
+    local falcon = {ITEM_MOD_AGILITY_SHORT = 9, ITEM_MOD_INTELLECT_SHORT = 9}
+    check("Hunter balanced: BM Falcon and MM Monkey beat pure Agility while keeping Ranged DPS untouched",
+        UF.scoreStats(agi14, bmStd) > UF.scoreStats(falcon, bmStd) and
+        UF.scoreStats(falcon, bmBal) > UF.scoreStats(agi14, bmBal) and
+        UF.scoreStats(agi14, mmStd) > UF.scoreStats(monkey, mmStd) and
+        UF.scoreStats(monkey, mmBal) > UF.scoreStats(agi14, mmBal) and
+        mmBal.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED == mmStd.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED)
+
+    -- 8. Paladin: Bear beats pure Str, Gorilla beats pure AP, Prot boosts Int/Spirit/MP5/Holy.
+    local retStd, retBal = modelPair("PALADIN", 40, "Retribution")
+    local gorilla = {ITEM_MOD_STRENGTH_SHORT = 9, ITEM_MOD_INTELLECT_SHORT = 9}
+    check("Ret Paladin balanced: Bear beats pure Str, Gorilla beats pure AP, boosts Spirit/Armor",
+        UF.scoreStats(str14, retStd) > UF.scoreStats(bear, retStd) and
+        UF.scoreStats(bear, retBal) > UF.scoreStats(str14, retBal) and
+        UF.scoreStats(gorilla, retBal) > UF.scoreStats(power28, retBal) and
+        retBal.ITEM_MOD_DAMAGE_PER_SECOND_SHORT == retStd.ITEM_MOD_DAMAGE_PER_SECOND_SHORT)
+
+    local pPalStd, pPalBal = modelPair("PALADIN", 40, "Protection")
+    check("Prot Paladin balanced: boosts Int/Spirit/MP5 and Holy/Healing power for AoE sustain",
+        pPalBal.ITEM_MOD_INTELLECT_SHORT > pPalStd.ITEM_MOD_INTELLECT_SHORT and
+        pPalBal.ITEM_MOD_SPIRIT_SHORT > pPalStd.ITEM_MOD_SPIRIT_SHORT and
+        pPalBal.ITEM_MOD_SPELL_POWER_SHORT > pPalStd.ITEM_MOD_SPELL_POWER_SHORT)
+
+    -- 9. Shaman: Elemental Mail Eagle beats Cloth Nature Wrath; Enhancement Bear/Boar beat pure Str/AP.
+    local eleStd, eleBal = modelPair("SHAMAN", 40, "Elemental")
+    local clothNature = {ITEM_MOD_NATURE_DAMAGE_DONE_SHORT = 21, RESISTANCE0_NAME = 60}
+    local mailEagle = {ITEM_MOD_INTELLECT_SHORT = 9, ITEM_MOD_STAMINA_SHORT = 9, RESISTANCE0_NAME = 260}
+    check("Elemental Shaman balanced: Mail Eagle beats glass-cannon Cloth Nature Wrath",
+        UF.scoreStats(clothNature, eleStd) > UF.scoreStats(mailEagle, eleStd) and
+        UF.scoreStats(mailEagle, eleBal) > UF.scoreStats(clothNature, eleBal))
+
+    local enhStd, enhBal = modelPair("SHAMAN", 40, "Enhancement")
+    check("Enhancement Shaman balanced: Bear beats pure Str and Boar beats pure AP",
+        UF.scoreStats(str14, enhStd) > UF.scoreStats(bear, enhStd) and
+        UF.scoreStats(bear, enhBal) > UF.scoreStats(str14, enhBal) and
+        UF.scoreStats(boar, enhBal) > UF.scoreStats(power28, enhBal) and
+        enhBal.ITEM_MOD_DAMAGE_PER_SECOND_SHORT == enhStd.ITEM_MOD_DAMAGE_PER_SECOND_SHORT)
+
+    -- Tooltip summary coverage for all 9 classes + pre-level-10 Druid accuracy
+    for _, cls in ipairs({"DRUID","HUNTER","MAGE","PALADIN","PRIEST","ROGUE","SHAMAN","WARLOCK","WARRIOR"}) do
+        local desc = UF.balancedSummary(cls, UF.levelProfiles(cls, 40)[1], 40)
+        check("balancedSummary provides class description for " .. cls, type(desc) == "string" and #desc > 20)
+    end
+    check("pre-level-10 Feral Druid summary uses caster description instead of shift-healing",
+        UF.balancedSummary("DRUID", "Feral Cat", 6) == UF.balancedSummary("DRUID", "Balance", 6))
+
+    -- Score-scale parity: Warlock/Priest/Elemental balanced Eagle stays comparable to standard scale
+    check("Warlock balanced Eagle keeps comparable score magnitude without score whiplash",
+        UF.scoreStats(eagle, lockBal) > 30 and UF.scoreStats(owl, priestBal) > 35 and UF.scoreStats(mailEagle, eleBal) > 45)
+
+    -- Pre-scan toggle feedback and activity indicator
+    local savedCache = UF.db.cache
+    UF.db.cache = nil
+    UF.setBalanced(true)
+    check("toggling Balanced before first scan shows helpful status feedback",
+        UF.status and UF.status:find("Balanced stats enabled", 1, true) ~= nil)
+    UF.setBalanced(false)
+    check("disabling Balanced before first scan confirms standard weights",
+        UF.status and UF.status:find("Standard throughput weights restored", 1, true) ~= nil)
+    UF.db.cache = savedCache
 end
 print(n .. " checks passed")

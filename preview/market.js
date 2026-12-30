@@ -1,29 +1,43 @@
 'use strict';
 
-// Sample level-31 mage equipment and listings. Gains use Upgrade Finder's
-// level-31 Mage weights for intellect, stamina, and spirit.
-const listings = [
-  ['Emberglass Focus', 'Off hand', 84.50, 'epic', '✧', 4, 3, 11],
-  ['Mistweave Mantle', 'Shoulders', 42, 'rare', '❖', 8, 1, 7],
-  ['Cinderbound Scepter', 'Main hand', 114, 'epic', '⚒', 5, 2, 7],
-  ['Duskmoth Signet', 'Ring 1', 31.75, 'rare', '◈', 4, 3, 6],
-  ['Silverleaf Vestments', 'Chest', 56.25, 'rare', '❖', 6, 3, 3],
-  ['Whisperglass Pendant', 'Neck', 23, 'rare', '◇', 4, 2, 3],
-  ['Lanternkeeper’s Loop', 'Ring 2', 18.50, 'rare', '◈', 2, 1, 4],
-  ['Moonlit Thread Slippers', 'Feet', 12.75, 'rare', '♜', 2, 1, 3],
-  ['Ashcourt Trousers', 'Legs', 6, 'rare', '❖', 2, 2, 2],
-  ['Linen Cowl of Dawn', 'Head', 25, 'rare', '❖', 4, 1, 1],
-  ['Brackenleaf Belt', 'Waist', 18.50, 'rare', '✧', 2, 3, 1],
-  ['Emberwoven Wraps', 'Wrists', 10, 'rare', '♜', 2, 2, 1],
-  ['Gleamthread Cloak', 'Back', 21.75, 'rare', '❖', 1, 2, 1],
-  ['Moonstone Gloves', 'Hands', 4, 'rare', '◈', 1, 1, 1],
-  ['Quarry Token', 'Trinket 1', 13.75, 'rare', '✥', 1, 0, 1],
-  ['Engraved Bone Ring', 'Ring 1', 5.25, 'rare', '◈', 0, 1, 1],
-  ['Snowbloom Pendant', 'Neck', 17, 'rare', '◇', 0, 0, 1],
-  ['Archivist’s Cord', 'Waist', 0.50, 'rare', '✧', 1, 0, 0],
-].map(([name, slot, gold, quality, icon, intellect, stamina, spirit]) => ({
-  name, slot, gold, quality, icon, gain: intellect * 1.0108 + stamina * .76 + spirit * 1.4955,
+// Sample level-31 mage equipment and listings (Intellect, Stamina, Spirit, Spell Power).
+const baseListings = [
+  ['Emberglass Focus', 'Off hand', 84.50, 'epic', '✧', 4, 3, 11, 6],
+  ['Mistweave Mantle', 'Shoulders', 42, 'rare', '❖', 8, 1, 7, 4],
+  ['Cinderbound Scepter', 'Main hand', 114, 'epic', '⚒', 5, 2, 7, 14],
+  ['Duskmoth Signet', 'Ring 1', 31.75, 'rare', '◈', 4, 3, 6, 4],
+  ['Silverleaf Vestments', 'Chest', 56.25, 'rare', '❖', 6, 3, 3, 8],
+  ['Frostwrath Mantle', 'Shoulders', 36, 'rare', '❖', 0, 0, 0, 18],
+  ['Whisperglass Pendant', 'Neck', 23, 'rare', '◇', 4, 2, 3, 3],
+  ['Lanternkeeper’s Loop', 'Ring 2', 18.50, 'rare', '◈', 2, 1, 4, 2],
+  ['Moonlit Thread Slippers', 'Feet', 12.75, 'rare', '♜', 2, 1, 3, 2],
+  ['Ashcourt Trousers', 'Legs', 6, 'rare', '❖', 2, 2, 2, 2],
+  ['Linen Cowl of Dawn', 'Head', 25, 'rare', '❖', 4, 1, 1, 5],
+  ['Brackenleaf Belt', 'Waist', 18.50, 'rare', '✧', 2, 3, 1, 2],
+  ['Emberwoven Wraps', 'Wrists', 10, 'rare', '♜', 2, 2, 1, 1],
+  ['Gleamthread Cloak', 'Back', 21.75, 'rare', '❖', 1, 2, 1, 2],
+  ['Moonstone Gloves', 'Hands', 4, 'rare', '◈', 1, 1, 1, 1],
+  ['Quarry Token', 'Trinket 1', 13.75, 'rare', '✥', 1, 0, 1, 4],
+  ['Engraved Bone Ring', 'Ring 1', 5.25, 'rare', '◈', 0, 1, 1, 2],
+  ['Snowbloom Pendant', 'Neck', 17, 'rare', '◇', 0, 0, 1, 5],
+  ['Archivist’s Cord', 'Waist', 0.50, 'rare', '✧', 1, 0, 0, 2],
+];
+
+const weights = {
+  standard: { int: 0.73, stam: 0.59, spi: 0.66, sp: 0.96 },
+  balanced: { int: 1.04, stam: 0.99, spi: 1.09, sp: 0.77 },
+};
+
+const listings = baseListings.map(([name, slot, gold, quality, icon, intellect, stamina, spirit, sp]) => ({
+  name, slot, gold, quality, icon, intellect, stamina, spirit, sp, gain: 0,
 }));
+
+function scoreListings(balanced) {
+  const w = balanced ? weights.balanced : weights.standard;
+  for (const row of listings) {
+    row.gain = row.intellect * w.int + row.stamina * w.stam + row.spirit * w.spi + row.sp * w.sp;
+  }
+}
 
 const equipped = {
   'Main hand': ['Traveling Merchant’s Dirk', 43], 'Off hand': ['Faded Pilgrim’s Charm', 21],
@@ -59,11 +73,13 @@ const state = {
   budget: 0,
   slotFilter: 'all',
   search: '',
+  balanced: false,
   hidden: new Set(),
   scanTimer: 0,
   snapshot: Date.now() - 108_000,
   toastTimer: 0,
 };
+scoreListings(state.balanced);
 const tabs = [...document.querySelectorAll('[data-view]')];
 const sortHeaders = [...document.querySelectorAll('.sort-header')];
 const money = new Intl.NumberFormat('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -83,7 +99,7 @@ function renderStatus() {
   const left = Math.max(0, 900 - age);
   let tone = 'success';
   const activeCount = listings.length - state.hidden.size;
-  let stage = `Found ${activeCount} upgrade${activeCount === 1 ? '' : 's'}` + (state.duration ? ` in ${state.duration}s` : ' · Sample prices');
+  let stage = `Found ${activeCount} upgrade${activeCount === 1 ? '' : 's'}` + (state.duration ? ` in ${state.duration}s` : ' · Sample prices') + (state.balanced ? '  •  Balanced stats' : '');
   let detail = left ? `Fresh scan in ${Math.floor(left / 60)}m ${String(left % 60).padStart(2, '0')}s` : '';
   if (state.scanTimer) {
     const seconds = (Date.now() - state.started) / 1000;
@@ -115,7 +131,7 @@ function showTooltip(row, anchor) {
   tooltip.innerHTML = `
     <div class="tip">
       <strong class="${row.quality}">${row.name}</strong>${row.slot}
-      <p class="gain">+${row.gain.toFixed(1)} score · ${change(row)}</p>
+      <p class="gain">+${row.gain.toFixed(1)} score · ${change(row)}${state.balanced ? ' · Balanced stats' : ''}</p>
       <p>Buyout ${price(row.gold)}</p>
       <p class="tip-hint">Left-click: Buy tab<br>Shift/Ctrl-click: Link / Preview<br>Right-click: Hide item</p>
     </div>
@@ -357,6 +373,14 @@ get('search-clear').addEventListener('click', () => {
   get('item-search').value = '';
   state.search = '';
   renderRows();
+});
+get('balanced-mode').addEventListener('change', event => {
+  state.balanced = event.target.checked;
+  get('balanced-label').classList.toggle('is-active', state.balanced);
+  scoreListings(state.balanced);
+  showToast(state.balanced ? 'Balanced stats on — favoring sustain & survival' : 'Standard throughput weights restored');
+  renderRows();
+  renderStatus();
 });
 get('restore-hidden').addEventListener('click', () => {
   state.hidden.clear();

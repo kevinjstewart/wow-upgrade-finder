@@ -18,6 +18,7 @@ end
 
 local styles = {
     button = function(_,S,control) S:HandleButton(control) end,
+    checkbox = function(_,S,control) S:HandleCheckBox(control) end,
     icon = function(_,S,texture) S:HandleIcon(texture) end,
     highlight = function(E,_,control) flatHighlight(control,E) end,
     input = function(_,S,control)

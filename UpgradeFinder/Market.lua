@@ -193,6 +193,7 @@ function UF.activity()
         local count = #UF.rows
         local result = count == 0 and "No upgrades found" or ("Found %d upgrade%s"):format(count, count == 1 and "" or "s")
         if market.elapsed then result = result .. (" in %.1fs"):format(market.elapsed) end
+        if UF.balanced() then result = result .. "  •  Balanced stats" end
         local cache = UF.currentPrices()
         if UF.preview then
             return result .. "  •  Using Auctionator estimates", "success"
@@ -250,6 +251,24 @@ function UF.setGoal(goal)
     if not db then return end
     db.goal = (goal == "solo" or goal == "dungeon") and goal or nil
     UF.rank("goal changed")
+end
+
+-- Balanced leveling mode trades pure glass-cannon output for smoother sustain,
+-- survivability, and class-specific leveling niceties.
+function UF.balanced()
+    return db ~= nil and db.balanced == true
+end
+
+function UF.setBalanced(enabled)
+    if not db then return end
+    db.balanced = enabled and true or nil
+    if UF.currentPrices() then
+        UF.rank("balanced mode changed")
+    else
+        status(enabled and "Balanced stats enabled — scan the market to compare gear."
+            or "Standard throughput weights restored — scan the market to compare gear.",
+            UF.currentContext(), "idle", 5)
+    end
 end
 
 -- Tanks need a shield. Other profiles compare every setup unless the player
@@ -373,7 +392,7 @@ local function activeModel(level)
         lastContextKey = nil
         return nil, level
     end
-    local ctx = UF.playerContext(model, UF.goal())
+    local ctx = UF.playerContext(model, UF.goal(), UF.balanced())
     lastContextKey = UF.contextCacheKey(ctx)
     return UF.customizeModel(model, ctx), level, ctx
 end
@@ -895,8 +914,8 @@ function UF.rank(reason, level, parent, scanStarted)
         useCache(table.concat({select(2,UnitClass("player")),UF.profileLabel,playerLevel,tostring(not not dual),UF.contextCacheKey(ctx)},":"))
         for priceLink in pairs(cache.prices) do todo[#todo+1] = priceLink end
         current.total, current.initial = #todo,#todo
-        log(context,"Comparison input","profile=%s level=%d goal=%s dualWield=%s variants=%d snapshotAge=%ds",
-            UF.profileLabel,playerLevel,UF.goal(),tostring(not not dual),#todo,time()-cache.at)
+        log(context,"Comparison input","profile=%s level=%d goal=%s balanced=%s dualWield=%s variants=%d snapshotAge=%ds",
+            UF.profileLabel,playerLevel,UF.goal(),tostring(UF.balanced()),tostring(not not dual),#todo,time()-cache.at)
         if visit then rankBatch() end
         if ranking == current then UF.draw(context) end
     end)

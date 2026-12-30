@@ -40,10 +40,16 @@ button:disabled { opacity: .45; cursor: default; }
 .control { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: .93rem; }
 .control button { min-width: 76px; }
 .budget-control label { display: flex; gap: 5px; align-items: center; }
-.search-control { gap: 4px; }
+.search-control { position: relative; gap: 0; }
+.search-control .icon-btn { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); min-height: 22px; min-width: 22px; padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--muted); }
+.search-control .icon-btn:hover { color: var(--gold); filter: none; }
+.filter-sep { width: 1px; height: 18px; background: var(--line); }
+.check-control { cursor: pointer; user-select: none; color: var(--parchment); }
+.check-control.is-active { color: var(--gold); }
+.check-control input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; padding: 0; accent-color: #d0a76b; cursor: pointer; }
 input { color: var(--parchment); background: #110d0b; border: 1px solid #725937; border-radius: 3px; min-height: 30px; width: 116px; padding: 4px 10px 4px 7px; }
 input::placeholder { color: #b1a08d; }
-#item-search { width: 210px; }
+#item-search { width: 210px; padding-right: 26px; }
 #budget-gold, #budget-silver { appearance: textfield; padding-inline: 5px; }
 #budget-gold { width: 70px; }
 #budget-silver { width: 36px; }

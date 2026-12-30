@@ -361,8 +361,8 @@ local kindRatings = {
 
 -- Snapshot live character stats and talents once per comparison pass for
 -- cap-aware and talent-aware marginal weighting (stays additive for Planner).
-function UF.playerContext(model, goal)
-    local ctx = {goal = goal or "auto"}
+function UF.playerContext(model, goal, balanced)
+    local ctx = {goal = goal or "auto", balanced = balanced and true or false}
     if not model then return ctx end
     ctx.talents = UF.talentRanks()
     if UnitRace then
@@ -426,6 +426,7 @@ function UF.contextCacheKey(ctx)
     end
     return table.concat({
         ctx.goal or "auto",
+        ctx.balanced and "bal" or "std",
         bucket(ctx.hitPct, 0.5),
         bucket(ctx.expertisePct, 0.5),
         bucket(ctx.defense, 5),
@@ -459,7 +460,276 @@ local function scaleHaste(m, factor)
     end
 end
 
--- Apply goal, talent-node, and cap-aware marginal adjustments on a shallow copy.
+local spellPowerKeys = {
+    "ITEM_MOD_SPELL_POWER_SHORT", "ITEM_MOD_SPELL_DAMAGE_DONE_SHORT",
+    "ITEM_MOD_ARCANE_DAMAGE_DONE_SHORT", "ITEM_MOD_FIRE_DAMAGE_DONE_SHORT",
+    "ITEM_MOD_FROST_DAMAGE_DONE_SHORT", "ITEM_MOD_NATURE_DAMAGE_DONE_SHORT",
+    "ITEM_MOD_SHADOW_DAMAGE_DONE_SHORT", "ITEM_MOD_HOLY_DAMAGE_DONE_SHORT",
+}
+
+local spellSecondaryKeys = {
+    "ITEM_MOD_HIT_RATING_SHORT", "ITEM_MOD_HIT_SPELL_RATING_SHORT",
+    "ITEM_MOD_CRIT_RATING_SHORT", "ITEM_MOD_CRIT_SPELL_RATING_SHORT",
+    "ITEM_MOD_HASTE_RATING_SHORT", "ITEM_MOD_HASTE_SPELL_RATING_SHORT",
+    "ITEM_MOD_SPELL_PENETRATION_SHORT",
+}
+
+local physicalSecondaryKeys = {
+    "ITEM_MOD_HIT_RATING_SHORT", "ITEM_MOD_HIT_MELEE_RATING_SHORT", "ITEM_MOD_HIT_RANGED_RATING_SHORT",
+    "ITEM_MOD_CRIT_RATING_SHORT", "ITEM_MOD_CRIT_MELEE_RATING_SHORT", "ITEM_MOD_CRIT_RANGED_RATING_SHORT",
+    "ITEM_MOD_HASTE_RATING_SHORT", "ITEM_MOD_HASTE_MELEE_RATING_SHORT", "ITEM_MOD_HASTE_RANGED_RATING_SHORT",
+    "ITEM_MOD_EXPERTISE_RATING_SHORT", "ITEM_MOD_ARMOR_PENETRATION_RATING_SHORT",
+}
+
+local function scaleKeys(m, keys, factor)
+    for _, k in ipairs(keys) do
+        if m[k] and m[k] > 0 then m[k] = round4(m[k] * factor) end
+    end
+end
+
+-- Balanced leveling mode trades glass-cannon single-stat output for smoother
+-- solo/dungeon sustain, survivability, and class-specific leveling niceties.
+local function applyBalancedLeveling(m)
+    local level = m.Level or 60
+    local t = clamp((level - 1) / 59, 0, 1)
+    local cls, spec = m.Class, m.Spec or m.Class
+
+    if cls == "Mage" then
+        local isArcane = spec:find("Arcane", 1, true) ~= nil
+        m.ITEM_MOD_INTELLECT_SHORT = round4(math.max(m.ITEM_MOD_INTELLECT_SHORT * 1.40, lerp(1.12, 0.96, t)))
+        m.ITEM_MOD_STAMINA_SHORT = round4(math.max(m.ITEM_MOD_STAMINA_SHORT * 1.55, lerp(1.04, 0.94, t)))
+        m.ITEM_MOD_SPIRIT_SHORT = round4(math.max(m.ITEM_MOD_SPIRIT_SHORT * 1.65,
+            isArcane and lerp(1.08, 0.96, t) or lerp(1.02, 0.88, t)))
+        m.ITEM_MOD_MANA_REGENERATION_SHORT = round4(math.max(m.ITEM_MOD_MANA_REGENERATION_SHORT * 1.90, lerp(1.85, 2.10, t)))
+        m.ITEM_MOD_HEALTH_REGEN_SHORT = round4(m.ITEM_MOD_HEALTH_REGEN_SHORT * 1.35)
+        m.RESISTANCE0_NAME = round4(m.RESISTANCE0_NAME * 1.60)
+        m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED = round4(math.max(m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED * 1.45, lerp(1.85, 0.45, t)))
+        scaleKeys(m, spellPowerKeys, 0.80)
+        scaleKeys(m, spellSecondaryKeys, 0.78)
+    elseif cls == "Warlock" then
+        -- Preserve Warlock's higher base SP score scale (~1.35x) so toggling
+        -- Balanced does not cause jarring raw-score drops on the AH list.
+        local norm = 1.35
+        m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.60 * norm)
+        m.ITEM_MOD_INTELLECT_SHORT = round4(m.ITEM_MOD_INTELLECT_SHORT * 1.32 * norm)
+        m.ITEM_MOD_SPIRIT_SHORT = round4(m.ITEM_MOD_SPIRIT_SHORT * 1.45 * norm)
+        m.ITEM_MOD_HEALTH_REGEN_SHORT = round4(m.ITEM_MOD_HEALTH_REGEN_SHORT * 1.50 * norm)
+        m.ITEM_MOD_MANA_REGENERATION_SHORT = round4(m.ITEM_MOD_MANA_REGENERATION_SHORT * 1.25 * norm)
+        m.RESISTANCE0_NAME = round4(m.RESISTANCE0_NAME * 1.50 * norm)
+        m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED = round4(m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED * 1.35 * norm)
+        scaleKeys(m, spellPowerKeys, 0.46 * norm)
+        scaleKeys(m, spellSecondaryKeys, 0.80 * norm)
+    elseif cls == "Priest" then
+        local norm = 1.35
+        m.ITEM_MOD_SPIRIT_SHORT = round4(m.ITEM_MOD_SPIRIT_SHORT * 1.35 * norm)
+        m.ITEM_MOD_INTELLECT_SHORT = round4(m.ITEM_MOD_INTELLECT_SHORT * 1.32 * norm)
+        m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.55 * norm)
+        m.ITEM_MOD_MANA_REGENERATION_SHORT = round4(m.ITEM_MOD_MANA_REGENERATION_SHORT * 1.20 * norm)
+        m.ITEM_MOD_HEALTH_REGEN_SHORT = round4(m.ITEM_MOD_HEALTH_REGEN_SHORT * 1.35 * norm)
+        m.RESISTANCE0_NAME = round4(m.RESISTANCE0_NAME * 1.50 * norm)
+        m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED = round4(math.max(m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED * 1.45, lerp(2.50, 1.35, t)) * norm)
+        m.ITEM_MOD_SPELL_HEALING_DONE_SHORT = round4(math.max(m.ITEM_MOD_SPELL_HEALING_DONE_SHORT * 2.5, 0.30) * norm)
+        scaleKeys(m, spellPowerKeys, 0.48 * norm)
+        scaleKeys(m, spellSecondaryKeys, 0.80 * norm)
+    elseif cls == "Druid" then
+        if spec == "Balance" or level < 10 then
+            m.ITEM_MOD_INTELLECT_SHORT = round4(math.max(m.ITEM_MOD_INTELLECT_SHORT * 1.65, lerp(1.08, 0.94, t)))
+            m.ITEM_MOD_STAMINA_SHORT = round4(math.max(m.ITEM_MOD_STAMINA_SHORT * 1.65, lerp(1.00, 0.92, t)))
+            m.ITEM_MOD_SPIRIT_SHORT = round4(math.max(m.ITEM_MOD_SPIRIT_SHORT * 1.85, lerp(1.02, 0.88, t)))
+            m.ITEM_MOD_MANA_REGENERATION_SHORT = round4(math.max(m.ITEM_MOD_MANA_REGENERATION_SHORT * 2.00, lerp(1.85, 2.05, t)))
+            m.ITEM_MOD_HEALTH_REGEN_SHORT = round4(m.ITEM_MOD_HEALTH_REGEN_SHORT * 1.35)
+            m.RESISTANCE0_NAME = round4(m.RESISTANCE0_NAME * 1.85)
+            m.ITEM_MOD_SPELL_HEALING_DONE_SHORT = round4(math.max(m.ITEM_MOD_SPELL_HEALING_DONE_SHORT * 2.5, 0.30))
+            scaleKeys(m, spellPowerKeys, 0.80)
+            scaleKeys(m, spellSecondaryKeys, 0.78)
+        elseif spec == "Feral Cat" then
+            local tf = clamp((level - 10) / 50, 0, 1)
+            m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.55)
+            m.ITEM_MOD_SPIRIT_SHORT = round4(math.max(m.ITEM_MOD_SPIRIT_SHORT * 2.40, lerp(1.15, 0.90, tf)))
+            m.ITEM_MOD_INTELLECT_SHORT = round4(math.max(m.ITEM_MOD_INTELLECT_SHORT * 1.80, lerp(0.92, 0.75, tf)))
+            m.ITEM_MOD_MANA_REGENERATION_SHORT = round4(math.max(m.ITEM_MOD_MANA_REGENERATION_SHORT, lerp(1.20, 1.50, tf)))
+            m.ITEM_MOD_HEALTH_REGEN_SHORT = round4(m.ITEM_MOD_HEALTH_REGEN_SHORT * 1.40)
+            m.RESISTANCE0_NAME = round4(m.RESISTANCE0_NAME * 1.65)
+            m.ITEM_MOD_DODGE_RATING_SHORT = round4(m.ITEM_MOD_DODGE_RATING_SHORT * 1.35)
+            m.ITEM_MOD_AGILITY_SHORT = round4(m.ITEM_MOD_AGILITY_SHORT * 0.88)
+            m.ITEM_MOD_STRENGTH_SHORT = round4(m.ITEM_MOD_STRENGTH_SHORT * 0.88)
+            m.ITEM_MOD_ATTACK_POWER_SHORT = round4(m.ITEM_MOD_ATTACK_POWER_SHORT * 0.85)
+            m.ITEM_MOD_FERAL_ATTACK_POWER_SHORT = round4(m.ITEM_MOD_FERAL_ATTACK_POWER_SHORT * 0.85)
+            scaleKeys(m, physicalSecondaryKeys, 0.80)
+        elseif spec == "Feral Bear" then
+            local tf = clamp((level - 10) / 50, 0, 1)
+            m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.15)
+            m.RESISTANCE0_NAME = round4(m.RESISTANCE0_NAME * 1.20)
+            m.ITEM_MOD_SPIRIT_SHORT = round4(math.max(m.ITEM_MOD_SPIRIT_SHORT * 2.60, lerp(1.05, 0.82, tf)))
+            m.ITEM_MOD_INTELLECT_SHORT = round4(math.max(m.ITEM_MOD_INTELLECT_SHORT * 1.70, lerp(0.75, 0.58, tf)))
+            m.ITEM_MOD_HEALTH_REGEN_SHORT = round4(m.ITEM_MOD_HEALTH_REGEN_SHORT * 1.45)
+            m.ITEM_MOD_DODGE_RATING_SHORT = round4(m.ITEM_MOD_DODGE_RATING_SHORT * 1.15)
+            m.ITEM_MOD_STRENGTH_SHORT = round4(m.ITEM_MOD_STRENGTH_SHORT * 0.92)
+            m.ITEM_MOD_ATTACK_POWER_SHORT = round4(m.ITEM_MOD_ATTACK_POWER_SHORT * 0.90)
+            m.ITEM_MOD_FERAL_ATTACK_POWER_SHORT = round4(m.ITEM_MOD_FERAL_ATTACK_POWER_SHORT * 0.90)
+            scaleKeys(m, physicalSecondaryKeys, 0.85)
+        end
+    elseif cls == "Warrior" then
+        if spec == "Protection" then
+            m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.15)
+            m.RESISTANCE0_NAME = round4(m.RESISTANCE0_NAME * 1.25)
+            m.ITEM_MOD_SPIRIT_SHORT = round4(math.max(m.ITEM_MOD_SPIRIT_SHORT * 3.50, lerp(1.05, 0.78, t)))
+            m.ITEM_MOD_HEALTH_REGEN_SHORT = round4(m.ITEM_MOD_HEALTH_REGEN_SHORT * 1.55)
+            m.ITEM_MOD_DODGE_RATING_SHORT = round4(m.ITEM_MOD_DODGE_RATING_SHORT * 1.15)
+            m.ITEM_MOD_PARRY_RATING_SHORT = round4(m.ITEM_MOD_PARRY_RATING_SHORT * 1.15)
+            m.ITEM_MOD_BLOCK_RATING_SHORT = round4(m.ITEM_MOD_BLOCK_RATING_SHORT * 1.15)
+            m.ITEM_MOD_BLOCK_VALUE_SHORT = round4(m.ITEM_MOD_BLOCK_VALUE_SHORT * 1.15)
+            m.ITEM_MOD_STRENGTH_SHORT = round4(m.ITEM_MOD_STRENGTH_SHORT * 0.94)
+            m.ITEM_MOD_ATTACK_POWER_SHORT = round4(m.ITEM_MOD_ATTACK_POWER_SHORT * 0.90)
+            scaleKeys(m, physicalSecondaryKeys, 0.85)
+        else
+            m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.48)
+            m.ITEM_MOD_SPIRIT_SHORT = round4(math.max(m.ITEM_MOD_SPIRIT_SHORT * 3.50, lerp(1.10, 0.80, t)))
+            m.ITEM_MOD_HEALTH_REGEN_SHORT = round4(m.ITEM_MOD_HEALTH_REGEN_SHORT * 1.55)
+            m.RESISTANCE0_NAME = round4(m.RESISTANCE0_NAME * 1.85)
+            m.ITEM_MOD_DODGE_RATING_SHORT = round4(m.ITEM_MOD_DODGE_RATING_SHORT * 1.35)
+            m.ITEM_MOD_PARRY_RATING_SHORT = round4(m.ITEM_MOD_PARRY_RATING_SHORT * 1.35)
+            m.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT = round4(m.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT * 1.35)
+            m.ITEM_MOD_STRENGTH_SHORT = round4(m.ITEM_MOD_STRENGTH_SHORT * 0.92)
+            m.ITEM_MOD_AGILITY_SHORT = round4(m.ITEM_MOD_AGILITY_SHORT * 0.92)
+            m.ITEM_MOD_ATTACK_POWER_SHORT = round4(m.ITEM_MOD_ATTACK_POWER_SHORT * 0.84)
+            scaleKeys(m, physicalSecondaryKeys, 0.82)
+        end
+    elseif cls == "Rogue" then
+        m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.55)
+        m.ITEM_MOD_SPIRIT_SHORT = round4(math.max(m.ITEM_MOD_SPIRIT_SHORT * 3.00, lerp(0.85, 0.55, t)))
+        m.ITEM_MOD_HEALTH_REGEN_SHORT = round4(m.ITEM_MOD_HEALTH_REGEN_SHORT * 1.55)
+        m.RESISTANCE0_NAME = round4(m.RESISTANCE0_NAME * 1.65)
+        m.ITEM_MOD_DODGE_RATING_SHORT = round4(m.ITEM_MOD_DODGE_RATING_SHORT * 1.35)
+        m.ITEM_MOD_PARRY_RATING_SHORT = round4(m.ITEM_MOD_PARRY_RATING_SHORT * 1.40)
+        m.ITEM_MOD_AGILITY_SHORT = round4(m.ITEM_MOD_AGILITY_SHORT * 0.92)
+        m.ITEM_MOD_STRENGTH_SHORT = round4(m.ITEM_MOD_STRENGTH_SHORT * 0.88)
+        m.ITEM_MOD_ATTACK_POWER_SHORT = round4(m.ITEM_MOD_ATTACK_POWER_SHORT * 0.84)
+        scaleKeys(m, physicalSecondaryKeys, 0.82)
+    elseif cls == "Hunter" then
+        local isMelee = spec == "Survival" or spec == "Survival Melee"
+        m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.85)
+        m.ITEM_MOD_INTELLECT_SHORT = round4(m.ITEM_MOD_INTELLECT_SHORT * (isMelee and 1.25 or 1.32))
+        m.ITEM_MOD_SPIRIT_SHORT = round4(math.max(m.ITEM_MOD_SPIRIT_SHORT * (isMelee and 1.85 or 1.65),
+            isMelee and lerp(1.25, 0.95, t) or lerp(1.35, 1.05, t)))
+        m.ITEM_MOD_MANA_REGENERATION_SHORT = round4(math.max(m.ITEM_MOD_MANA_REGENERATION_SHORT * (isMelee and 1.45 or 1.55), lerp(2.20, 2.50, t)))
+        m.ITEM_MOD_HEALTH_REGEN_SHORT = round4(m.ITEM_MOD_HEALTH_REGEN_SHORT * (isMelee and 1.50 or 1.35))
+        m.RESISTANCE0_NAME = round4(m.RESISTANCE0_NAME * (isMelee and 1.75 or 1.50))
+        if isMelee then
+            m.ITEM_MOD_DODGE_RATING_SHORT = round4(m.ITEM_MOD_DODGE_RATING_SHORT * 1.35)
+            m.ITEM_MOD_PARRY_RATING_SHORT = round4(m.ITEM_MOD_PARRY_RATING_SHORT * 1.35)
+        end
+        m.ITEM_MOD_AGILITY_SHORT = round4(m.ITEM_MOD_AGILITY_SHORT * 0.84)
+        m.ITEM_MOD_STRENGTH_SHORT = round4(m.ITEM_MOD_STRENGTH_SHORT * 0.90)
+        m.ITEM_MOD_ATTACK_POWER_SHORT = round4(m.ITEM_MOD_ATTACK_POWER_SHORT * 0.84)
+        m.ITEM_MOD_RANGED_ATTACK_POWER_SHORT = round4(m.ITEM_MOD_RANGED_ATTACK_POWER_SHORT * 0.84)
+        scaleKeys(m, physicalSecondaryKeys, 0.78)
+    elseif cls == "Paladin" then
+        if spec == "Protection" then
+            m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.15)
+            m.ITEM_MOD_INTELLECT_SHORT = round4(m.ITEM_MOD_INTELLECT_SHORT * 1.40)
+            m.ITEM_MOD_SPIRIT_SHORT = round4(math.max(m.ITEM_MOD_SPIRIT_SHORT * 1.85, lerp(1.10, 0.85, t)))
+            m.ITEM_MOD_MANA_REGENERATION_SHORT = round4(m.ITEM_MOD_MANA_REGENERATION_SHORT * 1.35)
+            m.ITEM_MOD_HEALTH_REGEN_SHORT = round4(m.ITEM_MOD_HEALTH_REGEN_SHORT * 1.35)
+            m.RESISTANCE0_NAME = round4(m.RESISTANCE0_NAME * 1.25)
+            m.ITEM_MOD_DODGE_RATING_SHORT = round4(m.ITEM_MOD_DODGE_RATING_SHORT * 1.15)
+            m.ITEM_MOD_PARRY_RATING_SHORT = round4(m.ITEM_MOD_PARRY_RATING_SHORT * 1.15)
+            m.ITEM_MOD_BLOCK_RATING_SHORT = round4(m.ITEM_MOD_BLOCK_RATING_SHORT * 1.15)
+            m.ITEM_MOD_BLOCK_VALUE_SHORT = round4(m.ITEM_MOD_BLOCK_VALUE_SHORT * 1.15)
+            scaleKeys(m, spellPowerKeys, 1.20)
+            m.ITEM_MOD_SPELL_HEALING_DONE_SHORT = round4(math.max(m.ITEM_MOD_SPELL_HEALING_DONE_SHORT * 2.5, 0.25))
+            m.ITEM_MOD_STRENGTH_SHORT = round4(m.ITEM_MOD_STRENGTH_SHORT * 0.92)
+            m.ITEM_MOD_ATTACK_POWER_SHORT = round4(m.ITEM_MOD_ATTACK_POWER_SHORT * 0.88)
+            scaleKeys(m, physicalSecondaryKeys, 0.85)
+        else
+            m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.50)
+            m.ITEM_MOD_INTELLECT_SHORT = round4(m.ITEM_MOD_INTELLECT_SHORT * 1.55)
+            m.ITEM_MOD_SPIRIT_SHORT = round4(math.max(m.ITEM_MOD_SPIRIT_SHORT * 1.70, lerp(1.10, 0.85, t)))
+            m.ITEM_MOD_MANA_REGENERATION_SHORT = round4(m.ITEM_MOD_MANA_REGENERATION_SHORT * 1.30)
+            m.ITEM_MOD_HEALTH_REGEN_SHORT = round4(m.ITEM_MOD_HEALTH_REGEN_SHORT * 1.35)
+            m.RESISTANCE0_NAME = round4(m.RESISTANCE0_NAME * 1.85)
+            m.ITEM_MOD_DODGE_RATING_SHORT = round4(m.ITEM_MOD_DODGE_RATING_SHORT * 1.30)
+            m.ITEM_MOD_PARRY_RATING_SHORT = round4(m.ITEM_MOD_PARRY_RATING_SHORT * 1.30)
+            scaleKeys(m, spellPowerKeys, 1.25)
+            m.ITEM_MOD_SPELL_HEALING_DONE_SHORT = round4(math.max(m.ITEM_MOD_SPELL_HEALING_DONE_SHORT * 2.5, 0.25))
+            m.ITEM_MOD_STRENGTH_SHORT = round4(m.ITEM_MOD_STRENGTH_SHORT * 0.90)
+            m.ITEM_MOD_AGILITY_SHORT = round4(m.ITEM_MOD_AGILITY_SHORT * 0.90)
+            m.ITEM_MOD_ATTACK_POWER_SHORT = round4(m.ITEM_MOD_ATTACK_POWER_SHORT * 0.84)
+            scaleKeys(m, physicalSecondaryKeys, 0.82)
+        end
+    elseif cls == "Shaman" then
+        if spec == "Elemental" then
+            local norm = 1.30
+            m.ITEM_MOD_INTELLECT_SHORT = round4(m.ITEM_MOD_INTELLECT_SHORT * 1.35 * norm)
+            m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.55 * norm)
+            m.ITEM_MOD_SPIRIT_SHORT = round4(m.ITEM_MOD_SPIRIT_SHORT * 1.65 * norm)
+            m.ITEM_MOD_MANA_REGENERATION_SHORT = round4(m.ITEM_MOD_MANA_REGENERATION_SHORT * 1.30 * norm)
+            m.ITEM_MOD_HEALTH_REGEN_SHORT = round4(m.ITEM_MOD_HEALTH_REGEN_SHORT * 1.35 * norm)
+            m.RESISTANCE0_NAME = round4(m.RESISTANCE0_NAME * 1.85 * norm)
+            m.ITEM_MOD_BLOCK_RATING_SHORT = round4(m.ITEM_MOD_BLOCK_RATING_SHORT * 1.50 * norm)
+            m.ITEM_MOD_BLOCK_VALUE_SHORT = round4(m.ITEM_MOD_BLOCK_VALUE_SHORT * 1.50 * norm)
+            m.ITEM_MOD_SPELL_HEALING_DONE_SHORT = round4(math.max(m.ITEM_MOD_SPELL_HEALING_DONE_SHORT * 2.5, 0.30) * norm)
+            scaleKeys(m, spellPowerKeys, 0.48 * norm)
+            scaleKeys(m, spellSecondaryKeys, 0.78 * norm)
+        else
+            m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.48)
+            m.ITEM_MOD_INTELLECT_SHORT = round4(m.ITEM_MOD_INTELLECT_SHORT * 1.55)
+            m.ITEM_MOD_SPIRIT_SHORT = round4(math.max(m.ITEM_MOD_SPIRIT_SHORT * 1.75, lerp(1.15, 0.90, t)))
+            m.ITEM_MOD_MANA_REGENERATION_SHORT = round4(m.ITEM_MOD_MANA_REGENERATION_SHORT * 1.30)
+            m.ITEM_MOD_HEALTH_REGEN_SHORT = round4(m.ITEM_MOD_HEALTH_REGEN_SHORT * 1.40)
+            m.RESISTANCE0_NAME = round4(m.RESISTANCE0_NAME * 1.85)
+            m.ITEM_MOD_DODGE_RATING_SHORT = round4(m.ITEM_MOD_DODGE_RATING_SHORT * 1.30)
+            m.ITEM_MOD_PARRY_RATING_SHORT = round4(m.ITEM_MOD_PARRY_RATING_SHORT * 1.30)
+            m.ITEM_MOD_SPELL_HEALING_DONE_SHORT = round4(math.max(m.ITEM_MOD_SPELL_HEALING_DONE_SHORT * 2.5, 0.25))
+            m.ITEM_MOD_STRENGTH_SHORT = round4(m.ITEM_MOD_STRENGTH_SHORT * 0.90)
+            m.ITEM_MOD_AGILITY_SHORT = round4(m.ITEM_MOD_AGILITY_SHORT * 0.90)
+            m.ITEM_MOD_ATTACK_POWER_SHORT = round4(m.ITEM_MOD_ATTACK_POWER_SHORT * 0.84)
+            scaleKeys(m, physicalSecondaryKeys, 0.82)
+        end
+    end
+end
+
+local balancedDescriptions = {
+    MAGE = "Favors Intellect, Spirit (in-combat mana regen), Stamina, MP5, and wand DPS over glass-cannon Spell Power so you drink less and survive multi-pulls.",
+    WARLOCK = "Favors Stamina (Life Tap & Drain Tanking), Spirit, Intellect, HP5, and wand DPS over pure glass-cannon Shadow/Fire damage for smooth chain pulling.",
+    PRIEST = "Favors Spirit (Spirit Tap), Wand DPS, Intellect, Stamina, and healing utility over pure glass-cannon Spell Power for near-zero drinking downtime.",
+    DRUID = {
+        ["Balance"] = "Favors Spirit, Intellect, Stamina, MP5, Leather Armor, and off-healing over glass-cannon cloth Spell Power.",
+        ["Feral Cat"] = "Favors Stamina, Spirit & Intellect (for zero-downtime shift-healing), Armor, and Dodge while keeping Weapon DPS strong.",
+        ["Feral Bear"] = "Favors Stamina, Armor, Dodge, and Spirit/Intellect for between-pull HoTs while easing raid-boss threat caps.",
+    },
+    WARRIOR = {
+        ["Protection"] = "Favors Stamina, Armor, Block/Avoidance (Revenge & Shield Slam rage), and Warrior Spirit/HP5 health regen between pulls.",
+        default = "Favors Stamina, Mail/Plate Armor, Avoidance, and Warrior Spirit/HP5 health regen between pulls while keeping Weapon DPS #1.",
+    },
+    ROGUE = "Favors Stamina, Armor, Dodge & Parry (Riposte), and Spirit/HP5 recovery between stealth pulls while keeping Weapon DPS #1.",
+    HUNTER = {
+        ["Survival"] = "Favors Stamina, Armor, Dodge/Parry, Spirit, MP5, and Intellect for mana-hungry melee weaving without stopping to drink.",
+        ["Survival Melee"] = "Favors Stamina, Armor, Dodge/Parry, Spirit, and HP5 for safer melee brawling while keeping Weapon DPS strong.",
+        default = "Favors Stamina, Spirit & MP5 (auto-shot regen), and Intellect (Mend Pet & Careful Aim) over pure single-stat Agility while keeping Ranged DPS strong.",
+    },
+    PALADIN = {
+        ["Protection"] = "Favors Intellect, Spirit, MP5, Block/Armor, and Holy/Healing Power for sustained multi-mob tanking without going OOM.",
+        default = "Favors Stamina, Mail/Plate Armor, Intellect, Spirit & MP5 (less drinking between seals/self-heals), and off-healing while keeping Weapon DPS strong.",
+    },
+    SHAMAN = {
+        ["Elemental"] = "Favors Intellect, Spirit, MP5, Stamina, Leather/Mail Armor, Shield Block, and off-healing over glass-cannon cloth Spell Power.",
+        default = "Favors Stamina, Mail/Leather Armor, Intellect, Spirit & MP5 (mana regen while swinging), and self-healing while keeping Weapon DPS strong.",
+    },
+}
+
+function UF.balancedSummary(class, spec, level)
+    if class == "DRUID" and type(level) == "number" and level < 10 then
+        return balancedDescriptions.DRUID["Balance"]
+    end
+    local entry = balancedDescriptions[class]
+    if type(entry) == "table" then
+        return entry[spec] or entry.default
+    end
+    return entry or "Trades pure glass-cannon DPS for balanced survivability, sustain, and smoother leveling."
+end
+
+-- Apply goal, talent-node, balanced-leveling, and cap-aware marginal adjustments on a shallow copy.
 function UF.customizeModel(base, ctx)
     if not base or not ctx then return base end
     local level = base.Level or 60
@@ -470,7 +740,9 @@ function UF.customizeModel(base, ctx)
     local m = cloneModel(base)
     local talents = ctx.talents
     local hasTalents = talents and next(talents) ~= nil
+    local talentHit = 0
 
+    -- Stage 1: Content goal and talent-node adjustments.
     if m.Class == "Warrior" and m.Spec == "Protection" then
         if goal == "dungeon" then
             m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.12)
@@ -484,7 +756,6 @@ function UF.customizeModel(base, ctx)
             m.ITEM_MOD_STRENGTH_SHORT = round4(m.ITEM_MOD_STRENGTH_SHORT * 1.06)
         end
 
-        -- Talent-node inspection for Protection Warrior.
         if hasTalents then
             local ss = talents["Shield Slam"] or 0
             if level >= 40 and ss == 0 and m._bvPre then
@@ -510,42 +781,6 @@ function UF.customizeModel(base, ctx)
                 m.ITEM_MOD_BLOCK_VALUE_SHORT = round4(m.ITEM_MOD_BLOCK_VALUE_SHORT * mult)
             end
         end
-
-        -- Cap-aware marginal tapering.
-        if type(ctx.hitPct) == "number" then
-            local hitCap = goal == "dungeon" and 8.0 or 5.0
-            local totalHit = ctx.hitPct + (ctx.racialHit or 0)
-            if totalHit >= hitCap then
-                scaleHit(m, 0.15)
-            elseif totalHit >= hitCap - 1.5 then
-                scaleHit(m, lerp(1.0, 0.15, (totalHit - (hitCap - 1.5)) / 1.5))
-            end
-        end
-        if type(ctx.expertisePct) == "number" then
-            local softCap = goal == "dungeon" and 6.5 or 5.0
-            local hardCap = goal == "dungeon" and 14.0 or 10.0
-            if ctx.expertisePct >= hardCap then
-                m.ITEM_MOD_EXPERTISE_RATING_SHORT = round4(m.ITEM_MOD_EXPERTISE_RATING_SHORT * 0.10)
-            elseif ctx.expertisePct >= softCap then
-                -- Past dodge cap: still removes front-facing parries & parry-haste.
-                m.ITEM_MOD_EXPERTISE_RATING_SHORT = round4(m.ITEM_MOD_EXPERTISE_RATING_SHORT * 0.55)
-            end
-        end
-        if type(ctx.defense) == "number" and m._defCritShare then
-            local defCap = level * 5 + 140
-            if ctx.defense >= defCap then
-                m.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT = round4(math.max(0.20, m.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT - m._defCritShare))
-            end
-        end
-        -- EHP synergy: EHP = HP * (1 + Armor / (400 + 85*L)).
-        if type(ctx.healthMax) == "number" and type(ctx.armor) == "number" and ctx.healthMax > 0 and ctx.armor > 0 then
-            local expectedHP = 120 + level * 70
-            local expectedArmor = 150 + level * 95
-            local hpRatio = clamp(ctx.healthMax / expectedHP, 0.85, 1.20)
-            local armorRatio = clamp(ctx.armor / expectedArmor, 0.85, 1.20)
-            m.RESISTANCE0_NAME = round4(m.RESISTANCE0_NAME * hpRatio)
-            m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * armorRatio)
-        end
     elseif m.Class == "Mage" then
         local spec = m.Spec or "Mage"
         local isArcane = spec:find("Arcane", 1, true) ~= nil
@@ -563,7 +798,6 @@ function UF.customizeModel(base, ctx)
             m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.12)
         end
 
-        local talentHit = 0
         if hasTalents then
             local med = clamp(talents["Arcane Meditation"] or 0, 0, 3)
             if med > 0 then
@@ -593,29 +827,6 @@ function UF.customizeModel(base, ctx)
                 if not isFrost then scaleHaste(m, 1.08) end
             end
         end
-
-        -- Spell Hit cap tapering.
-        if type(ctx.hitPct) == "number" then
-            local hitCap = goal == "dungeon" and 17.0 or 5.0
-            local totalHit = ctx.hitPct + (ctx.racialHit or 0) + talentHit
-            if totalHit >= hitCap then
-                scaleHit(m, 0.10)
-            elseif totalHit >= hitCap - 2.0 then
-                scaleHit(m, lerp(1.0, 0.10, (totalHit - (hitCap - 2.0)) / 2.0))
-            end
-        end
-        -- Spell Power scales Crit and Haste proportionally.
-        if type(ctx.spellPower) == "number" and ctx.spellPower > 0 then
-            local expectedSP = math.max(30, level * 4.5)
-            local spFactor = clamp(0.92 + (ctx.spellPower / expectedSP) * 0.14, 0.92, 1.28)
-            scaleCrit(m, spFactor)
-            scaleHaste(m, spFactor)
-        end
-        -- Frost Shatter crit cap: past 38% crit, frozen (+50%) crits near 100%.
-        if isFrost and type(ctx.spellCrit) == "number" and ctx.spellCrit > 38 then
-            local taper = lerp(1.0, 0.55, (ctx.spellCrit - 38) / 12)
-            scaleCrit(m, taper)
-        end
     elseif m.Class == "Druid" then
         if m.Spec == "Balance" then
             if goal == "dungeon" then
@@ -630,7 +841,6 @@ function UF.customizeModel(base, ctx)
                 m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.15)
             end
 
-            local talentHit = 0
             if hasTalents then
                 local reach = clamp(talents["Nature's Reach"] or 0, 0, 2)
                 talentHit = reach * 2.0
@@ -648,22 +858,6 @@ function UF.customizeModel(base, ctx)
                     m.ITEM_MOD_SPIRIT_SHORT = round4(m.ITEM_MOD_SPIRIT_SHORT * 0.90)
                     m.ITEM_MOD_MANA_REGENERATION_SHORT = round4(m.ITEM_MOD_MANA_REGENERATION_SHORT * 0.90)
                 end
-            end
-
-            if type(ctx.hitPct) == "number" then
-                local hitCap = goal == "dungeon" and 17.0 or 5.0
-                local totalHit = ctx.hitPct + (ctx.racialHit or 0) + talentHit
-                if totalHit >= hitCap then
-                    scaleHit(m, 0.10)
-                elseif totalHit >= hitCap - 2.0 then
-                    scaleHit(m, lerp(1.0, 0.10, (totalHit - (hitCap - 2.0)) / 2.0))
-                end
-            end
-            if type(ctx.spellPower) == "number" and ctx.spellPower > 0 then
-                local expectedSP = math.max(30, level * 4.5)
-                local spFactor = clamp(0.92 + (ctx.spellPower / expectedSP) * 0.14, 0.92, 1.28)
-                scaleCrit(m, spFactor)
-                scaleHaste(m, spFactor)
             end
         elseif m.Spec == "Feral Cat" and level >= 10 then
             if goal == "dungeon" then
@@ -684,25 +878,6 @@ function UF.customizeModel(base, ctx)
                 end
                 local pf = clamp(talents["Primal Fury"] or 0, 0, 2)
                 if pf > 0 then scaleCrit(m, 1 + 0.05 * pf) end
-            end
-
-            if type(ctx.hitPct) == "number" then
-                local hitCap = goal == "dungeon" and 8.0 or 5.0
-                local totalHit = ctx.hitPct + (ctx.racialHit or 0)
-                if totalHit >= hitCap then
-                    scaleHit(m, 0.12)
-                elseif totalHit >= hitCap - 1.5 then
-                    scaleHit(m, lerp(1.0, 0.12, (totalHit - (hitCap - 1.5)) / 1.5))
-                end
-            end
-            if type(ctx.expertisePct) == "number" then
-                -- Cat attacks from behind: dodge-only cap (6.5% boss / 5% solo).
-                local expCap = goal == "dungeon" and 6.5 or 5.0
-                if ctx.expertisePct >= expCap then
-                    m.ITEM_MOD_EXPERTISE_RATING_SHORT = round4(m.ITEM_MOD_EXPERTISE_RATING_SHORT * 0.10)
-                elseif ctx.expertisePct >= expCap - 1.5 then
-                    m.ITEM_MOD_EXPERTISE_RATING_SHORT = round4(m.ITEM_MOD_EXPERTISE_RATING_SHORT * lerp(1.0, 0.10, (ctx.expertisePct - (expCap - 1.5)) / 1.5))
-                end
             end
         elseif m.Spec == "Feral Bear" and level >= 10 then
             if goal == "dungeon" then
@@ -738,7 +913,155 @@ function UF.customizeModel(base, ctx)
                 local pf = clamp(talents["Primal Fury"] or 0, 0, 2)
                 if pf > 0 then scaleCrit(m, 1 + 0.06 * pf) end
             end
+        end
+    elseif m.Class == "Hunter" then
+        local isMelee = m.Spec == "Survival Melee"
+        local isWeave = m.Spec == "Survival"
+        if goal == "dungeon" then
+            scaleHit(m, (isMelee or isWeave) and 1.15 or 1.25)
+            if isMelee or isWeave then
+                m.ITEM_MOD_EXPERTISE_RATING_SHORT = round4(m.ITEM_MOD_EXPERTISE_RATING_SHORT * 1.15)
+            end
+            m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 0.82)
+            m.ITEM_MOD_SPIRIT_SHORT = round4(m.ITEM_MOD_SPIRIT_SHORT * 0.70)
+        elseif ctx.goal == "solo" and level >= 55 then
+            scaleHit(m, 0.75)
+            m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.15)
+            m.ITEM_MOD_SPIRIT_SHORT = round4(m.ITEM_MOD_SPIRIT_SHORT * 1.25)
+        end
 
+        if hasTalents then
+            local sure = clamp(talents["Surefooted"] or 0, 0, 3)
+            talentHit = sure * 1.0
+            local careful = clamp(talents["Careful Aim"] or 0, 0, 3)
+            if careful > 0 then
+                -- Careful Aim converts up to 100% of Intellect into Ranged Attack Power.
+                local rapW = m.ITEM_MOD_RANGED_ATTACK_POWER_SHORT or 1.0
+                m.ITEM_MOD_INTELLECT_SHORT = round4(m.ITEM_MOD_INTELLECT_SHORT + (careful / 3) * rapW * 0.50)
+            end
+            local lr = clamp(talents["Lightning Reflexes"] or 0, 0, 5)
+            if lr > 0 and not (isMelee or isWeave) then
+                m.ITEM_MOD_AGILITY_SHORT = round4(m.ITEM_MOD_AGILITY_SHORT * (1 + 0.03 * lr))
+            elseif (isMelee or isWeave) and level >= 30 and lr == 0 then
+                -- Survival models assume Lightning Reflexes at 30+; undo if not taken.
+                m.ITEM_MOD_AGILITY_SHORT = round4(m.ITEM_MOD_AGILITY_SHORT / lerp(1.0, 1.15, (level - 30) / 30))
+            end
+            local mortal = clamp(talents["Mortal Shots"] or 0, 0, 5)
+            if mortal > 0 then scaleCrit(m, 1 + 0.025 * mortal) end
+            if (talents["Lone Wolf"] or 0) > 0 then
+                m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED = round4(m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED * 1.08)
+                scaleHaste(m, 1.06)
+            end
+            local pred = clamp(talents["Predator's Edge"] or 0, 0, 3)
+            if pred > 0 and (isMelee or isWeave) then
+                m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_OH = round4((m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_OH or 0) * (1 + 0.12 * pred))
+                scaleCrit(m, 1 + 0.04 * pred)
+            end
+            if (talents["Frenzy"] or 0) > 0 or (talents["Ferocity"] or 0) > 0 then
+                scaleCrit(m, 1.05)
+            end
+        end
+    end
+
+    -- Stage 2: Optional balanced leveling distribution across all classes.
+    if ctx.balanced then
+        applyBalancedLeveling(m)
+    end
+
+    -- Stage 3: Cap-aware marginal tapering (always runs after balanced mode so caps hold).
+    if m.Class == "Warrior" and m.Spec == "Protection" then
+        if type(ctx.hitPct) == "number" then
+            local hitCap = goal == "dungeon" and 8.0 or 5.0
+            local totalHit = ctx.hitPct + (ctx.racialHit or 0)
+            if totalHit >= hitCap then
+                scaleHit(m, 0.15)
+            elseif totalHit >= hitCap - 1.5 then
+                scaleHit(m, lerp(1.0, 0.15, (totalHit - (hitCap - 1.5)) / 1.5))
+            end
+        end
+        if type(ctx.expertisePct) == "number" then
+            local softCap = goal == "dungeon" and 6.5 or 5.0
+            local hardCap = goal == "dungeon" and 14.0 or 10.0
+            if ctx.expertisePct >= hardCap then
+                m.ITEM_MOD_EXPERTISE_RATING_SHORT = round4(m.ITEM_MOD_EXPERTISE_RATING_SHORT * 0.10)
+            elseif ctx.expertisePct >= softCap then
+                -- Past dodge cap: still removes front-facing parries & parry-haste.
+                m.ITEM_MOD_EXPERTISE_RATING_SHORT = round4(m.ITEM_MOD_EXPERTISE_RATING_SHORT * 0.55)
+            end
+        end
+        if type(ctx.defense) == "number" and m._defCritShare then
+            local defCap = level * 5 + 140
+            if ctx.defense >= defCap then
+                m.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT = round4(math.max(0.20, m.ITEM_MOD_DEFENSE_SKILL_RATING_SHORT - m._defCritShare))
+            end
+        end
+        -- EHP synergy: EHP = HP * (1 + Armor / (400 + 85*L)).
+        if type(ctx.healthMax) == "number" and type(ctx.armor) == "number" and ctx.healthMax > 0 and ctx.armor > 0 then
+            local expectedHP = 120 + level * 70
+            local expectedArmor = 150 + level * 95
+            local hpRatio = clamp(ctx.healthMax / expectedHP, 0.85, 1.20)
+            local armorRatio = clamp(ctx.armor / expectedArmor, 0.85, 1.20)
+            m.RESISTANCE0_NAME = round4(m.RESISTANCE0_NAME * hpRatio)
+            m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * armorRatio)
+        end
+    elseif m.Class == "Mage" then
+        local isFrost = (m.Spec or ""):find("Frost", 1, true) ~= nil
+        if type(ctx.hitPct) == "number" then
+            local hitCap = goal == "dungeon" and 17.0 or 5.0
+            local totalHit = ctx.hitPct + (ctx.racialHit or 0) + talentHit
+            if totalHit >= hitCap then
+                scaleHit(m, 0.10)
+            elseif totalHit >= hitCap - 2.0 then
+                scaleHit(m, lerp(1.0, 0.10, (totalHit - (hitCap - 2.0)) / 2.0))
+            end
+        end
+        if type(ctx.spellPower) == "number" and ctx.spellPower > 0 then
+            local expectedSP = math.max(30, level * 4.5)
+            local spFactor = clamp(0.92 + (ctx.spellPower / expectedSP) * 0.14, 0.92, 1.28)
+            scaleCrit(m, spFactor)
+            scaleHaste(m, spFactor)
+        end
+        if isFrost and type(ctx.spellCrit) == "number" and ctx.spellCrit > 38 then
+            local taper = lerp(1.0, 0.55, (ctx.spellCrit - 38) / 12)
+            scaleCrit(m, taper)
+        end
+    elseif m.Class == "Druid" then
+        if m.Spec == "Balance" then
+            if type(ctx.hitPct) == "number" then
+                local hitCap = goal == "dungeon" and 17.0 or 5.0
+                local totalHit = ctx.hitPct + (ctx.racialHit or 0) + talentHit
+                if totalHit >= hitCap then
+                    scaleHit(m, 0.10)
+                elseif totalHit >= hitCap - 2.0 then
+                    scaleHit(m, lerp(1.0, 0.10, (totalHit - (hitCap - 2.0)) / 2.0))
+                end
+            end
+            if type(ctx.spellPower) == "number" and ctx.spellPower > 0 then
+                local expectedSP = math.max(30, level * 4.5)
+                local spFactor = clamp(0.92 + (ctx.spellPower / expectedSP) * 0.14, 0.92, 1.28)
+                scaleCrit(m, spFactor)
+                scaleHaste(m, spFactor)
+            end
+        elseif m.Spec == "Feral Cat" and level >= 10 then
+            if type(ctx.hitPct) == "number" then
+                local hitCap = goal == "dungeon" and 8.0 or 5.0
+                local totalHit = ctx.hitPct + (ctx.racialHit or 0)
+                if totalHit >= hitCap then
+                    scaleHit(m, 0.12)
+                elseif totalHit >= hitCap - 1.5 then
+                    scaleHit(m, lerp(1.0, 0.12, (totalHit - (hitCap - 1.5)) / 1.5))
+                end
+            end
+            if type(ctx.expertisePct) == "number" then
+                -- Cat attacks from behind: dodge-only cap (6.5% boss / 5% solo).
+                local expCap = goal == "dungeon" and 6.5 or 5.0
+                if ctx.expertisePct >= expCap then
+                    m.ITEM_MOD_EXPERTISE_RATING_SHORT = round4(m.ITEM_MOD_EXPERTISE_RATING_SHORT * 0.10)
+                elseif ctx.expertisePct >= expCap - 1.5 then
+                    m.ITEM_MOD_EXPERTISE_RATING_SHORT = round4(m.ITEM_MOD_EXPERTISE_RATING_SHORT * lerp(1.0, 0.10, (ctx.expertisePct - (expCap - 1.5)) / 1.5))
+                end
+            end
+        elseif m.Spec == "Feral Bear" and level >= 10 then
             if type(ctx.hitPct) == "number" then
                 local hitCap = goal == "dungeon" and 8.0 or 5.0
                 local totalHit = ctx.hitPct + (ctx.racialHit or 0)
@@ -776,52 +1099,6 @@ function UF.customizeModel(base, ctx)
     elseif m.Class == "Hunter" then
         local isMelee = m.Spec == "Survival Melee"
         local isWeave = m.Spec == "Survival"
-        if goal == "dungeon" then
-            scaleHit(m, (isMelee or isWeave) and 1.15 or 1.25)
-            if isMelee or isWeave then
-                m.ITEM_MOD_EXPERTISE_RATING_SHORT = round4(m.ITEM_MOD_EXPERTISE_RATING_SHORT * 1.15)
-            end
-            m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 0.82)
-            m.ITEM_MOD_SPIRIT_SHORT = round4(m.ITEM_MOD_SPIRIT_SHORT * 0.70)
-        elseif ctx.goal == "solo" and level >= 55 then
-            scaleHit(m, 0.75)
-            m.ITEM_MOD_STAMINA_SHORT = round4(m.ITEM_MOD_STAMINA_SHORT * 1.15)
-            m.ITEM_MOD_SPIRIT_SHORT = round4(m.ITEM_MOD_SPIRIT_SHORT * 1.25)
-        end
-
-        local talentHit = 0
-        if hasTalents then
-            local sure = clamp(talents["Surefooted"] or 0, 0, 3)
-            talentHit = sure * 1.0
-            local careful = clamp(talents["Careful Aim"] or 0, 0, 3)
-            if careful > 0 then
-                -- Careful Aim converts up to 100% of Intellect into Ranged Attack Power.
-                local rapW = m.ITEM_MOD_RANGED_ATTACK_POWER_SHORT or 1.0
-                m.ITEM_MOD_INTELLECT_SHORT = round4(m.ITEM_MOD_INTELLECT_SHORT + (careful / 3) * rapW * 0.50)
-            end
-            local lr = clamp(talents["Lightning Reflexes"] or 0, 0, 5)
-            if lr > 0 and not (isMelee or isWeave) then
-                m.ITEM_MOD_AGILITY_SHORT = round4(m.ITEM_MOD_AGILITY_SHORT * (1 + 0.03 * lr))
-            elseif (isMelee or isWeave) and level >= 30 and lr == 0 then
-                -- Survival models assume Lightning Reflexes at 30+; undo if not taken.
-                m.ITEM_MOD_AGILITY_SHORT = round4(m.ITEM_MOD_AGILITY_SHORT / lerp(1.0, 1.15, (level - 30) / 30))
-            end
-            local mortal = clamp(talents["Mortal Shots"] or 0, 0, 5)
-            if mortal > 0 then scaleCrit(m, 1 + 0.025 * mortal) end
-            if (talents["Lone Wolf"] or 0) > 0 then
-                m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED = round4(m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_RANGED * 1.08)
-                scaleHaste(m, 1.06)
-            end
-            local pred = clamp(talents["Predator's Edge"] or 0, 0, 3)
-            if pred > 0 and (isMelee or isWeave) then
-                m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_OH = round4((m.ITEM_MOD_DAMAGE_PER_SECOND_SHORT_OH or 0) * (1 + 0.12 * pred))
-                scaleCrit(m, 1 + 0.04 * pred)
-            end
-            if (talents["Frenzy"] or 0) > 0 or (talents["Ferocity"] or 0) > 0 then
-                scaleCrit(m, 1.05)
-            end
-        end
-
         if type(ctx.hitPct) == "number" then
             local hitCap = goal == "dungeon" and 8.0 or 5.0
             local totalHit = ctx.hitPct + (ctx.racialHit or 0) + talentHit

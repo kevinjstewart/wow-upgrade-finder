@@ -1,6 +1,6 @@
 local _, UF = ...
 local panel, entry, scan, profile, sort, goldInput, silverInput, clearBudget
-local weaponButton, boughtButton
+local weaponButton, boughtButton, balancedCheck
 local slotButton, searchInput, searchPlaceholder, clearSearch, restoreHidden
 local summary, footer, scrollbar, header, planSummary
 local emptyCard, emptyIcon, emptyTitle, emptyBody, emptyAction
@@ -241,7 +241,8 @@ local function tooltip(b)
         GameTooltip:AddLine(("Moves %s from %s to %s"):format(r.moved.link,
             UF.slotNames[r.moved.from],UF.slotNames[r.moved.to]),1,.82,.4,true)
     end
-    GameTooltip:AddLine(("%+.2f upgrade score (%s)"):format(r.gain, UF.profileLabel or ""),.4,1,.5)
+    local modeTag = UF.balanced() and " · Balanced stats" or ""
+    GameTooltip:AddLine(("%+.2f upgrade score (%s%s)"):format(r.gain, UF.profileLabel or "", modeTag),.4,1,.5)
     if r.percent then
         GameTooltip:AddLine(("%+.1f%% stronger than replaced gear"):format(r.percent),.4,1,.5)
     end
@@ -716,6 +717,23 @@ local function draw()
     clearSearch:SetShown(searchQuery ~= "")
     weaponButton:SetShown(db.profile ~= nil and select(2,UnitClass("player")) ~= "ROGUE")
     weaponButton:SetText("Weapons: " .. weaponCaptions[UF.weaponStyle()])
+    if balancedCheck then
+        local showBalanced = db.profile ~= nil
+        local isBalanced = UF.balanced()
+        balancedCheck:SetShown(showBalanced)
+        balancedCheck:SetChecked(isBalanced)
+        if balancedCheck.text then
+            if isBalanced then balancedCheck.text:SetTextColor(1,.82,.2)
+            else balancedCheck.text:SetTextColor(.92,.90,.86) end
+        end
+        if balancedCheck.sep then
+            balancedCheck.sep:SetShown(showBalanced)
+            balancedCheck.sep:ClearAllPoints()
+            balancedCheck.sep:SetPoint("LEFT",weaponButton:IsShown() and weaponButton or searchInput,"RIGHT",10,0)
+        end
+        balancedCheck:ClearAllPoints()
+        balancedCheck:SetPoint("LEFT",balancedCheck.sep or (weaponButton:IsShown() and weaponButton or searchInput),"RIGHT",8,0)
+    end
     local bought = #db.bought
     boughtButton:SetShown(bought > 0)
     boughtButton:SetText(("Bought (%d)"):format(bought))
@@ -909,9 +927,9 @@ local function openProfileMenu(owner)
         }
     end
     addGoal(nil, "Goal: Auto (by level)", autoGoal)
-    addGoal("solo", "Goal: Solo & Leveling", not autoGoal and goal == "solo")
-    addGoal("dungeon", "Goal: Dungeon & Raid", not autoGoal and goal == "dungeon")
-    showPopup(owner, items, 196)
+    addGoal("solo", "Goal: Solo & Questing", not autoGoal and goal == "solo")
+    addGoal("dungeon", "Goal: Dungeon & Raid (boss caps)", not autoGoal and goal == "dungeon")
+    showPopup(owner, items, 224)
 end
 
 local shieldClasses = {PALADIN=true, SHAMAN=true, WARRIOR=true}
@@ -970,6 +988,52 @@ end
 
 -- Separate from create, which is at Lua's limit of 60 upvalues.
 local function createFooter(content)
+    local sep = content:CreateTexture(nil,"ARTWORK")
+    sep:SetSize(1,16)
+    sep:SetColorTexture(.45,.36,.24,.65)
+    UF.skin("line",sep)
+
+    balancedCheck = CreateFrame("CheckButton",nil,content,"UICheckButtonTemplate")
+    balancedCheck:SetSize(24,24)
+    balancedCheck:SetPoint("LEFT",sep,"RIGHT",8,0)
+    UF.skin("checkbox",balancedCheck)
+    local balancedText = label(balancedCheck,"GameFontHighlightSmall")
+    balancedText:SetPoint("LEFT",balancedCheck,"RIGHT",2,0)
+    balancedText:SetText("Balanced stats")
+    balancedCheck.text = balancedText
+    balancedCheck.sep = sep
+    balancedCheck:SetHitRectInsets(0,-math.max(92,math.ceil((balancedText:GetStringWidth() or 86)+8)),0,0)
+    balancedCheck:SetScript("OnClick",function(self)
+        hidePopup()
+        UF.setBalanced(self:GetChecked())
+        scrollbar:SetValue(0)
+        UF.draw()
+    end)
+    balancedCheck:HookScript("OnEnter",function(self)
+        local class = select(2,UnitClass("player"))
+        local level = UnitLevel("player")
+        local goal = UF.goal()
+        GameTooltip:SetOwner(self,"ANCHOR_TOP")
+        GameTooltip:SetText("Balanced stats")
+        GameTooltip:AddLine(UF.balancedSummary(class, UF.profileLabel, level),1,1,1,true)
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Unchecked: pure throughput weights. Checked: favors sustain, survival, and leveling niceties while keeping weapon upgrades strong.",.8,.8,.8,true)
+        if UF.balanced() and (goal == "dungeon" or (goal == "auto" and level >= 58)) then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine("Note: Balanced stats is still active alongside Dungeon & Raid caps. Uncheck it when shopping for pure raid DPS.",1,.65,.25,true)
+        end
+        GameTooltip:Show()
+    end)
+    balancedCheck:HookScript("OnLeave",function() GameTooltip:Hide() end)
+
+    profile:HookScript("OnEnter",function(self)
+        if UF.balanced() and GameTooltip:IsOwned(self) then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine("Balanced stats is on — favoring sustain & survival.",1,.82,.2,true)
+            GameTooltip:Show()
+        end
+    end)
+
     footer = label(content)
     footer:SetPoint("BOTTOMLEFT",bottomRow.gold,6)
     footer:SetPoint("BOTTOMRIGHT",-4,6)
@@ -1061,8 +1125,8 @@ local function create(ah)
     end)
     scan:SetPoint("TOPRIGHT",-4,0)
 
-    -- Row 2: Slot filter dropdown, Item search box, Hidden items restore
-    slotButton = button(content,"Slot: All slots",148,function(self)
+    -- Row 2: Slot filter dropdown, Item search box, Weapon setup | Balanced stats, Hidden/Bought
+    slotButton = button(content,"Slot: All slots",136,function(self)
         openSlotMenu(self)
     end)
     slotButton:SetPoint("TOPLEFT",4,-30)
@@ -1074,10 +1138,11 @@ local function create(ah)
     hint(slotButton,"Slot filter","Show only upgrades for a specific gear slot or category.")
 
     searchInput = CreateFrame("EditBox",nil,content,"InputBoxTemplate")
-    searchInput:SetSize(150,24)
-    searchInput:SetPoint("LEFT",slotButton,"RIGHT",14,0)
+    searchInput:SetSize(134,24)
+    searchInput:SetPoint("LEFT",slotButton,"RIGHT",10,0)
     searchInput:SetAutoFocus(false)
     searchInput:SetMaxLetters(60)
+    searchInput:SetTextInsets(0,18,0,0)
     UF.skin("input",searchInput)
     searchPlaceholder = label(searchInput,"GameFontDisableSmall")
     searchPlaceholder:SetPoint("LEFT",4,0)
@@ -1104,19 +1169,29 @@ local function create(ah)
     end)
     hint(searchInput,"Search upgrades","Filter the results by item name.")
 
-    clearSearch = button(content,"×",22,function()
+    clearSearch = CreateFrame("Button",nil,searchInput)
+    clearSearch:SetSize(18,18)
+    clearSearch:SetPoint("RIGHT",searchInput,"RIGHT",-2,0)
+    clearSearch:SetFrameLevel((searchInput:GetFrameLevel() or 0) + 2)
+    local clearGlyph = label(clearSearch,"GameFontHighlightSmall")
+    clearGlyph:SetPoint("CENTER",0,0)
+    clearGlyph:SetJustifyH("CENTER")
+    clearGlyph:SetText("×")
+    clearGlyph:SetTextColor(.75,.70,.62)
+    clearSearch:SetScript("OnClick",function()
         searchInput:SetText("")
         searchInput:ClearFocus()
         searchQuery = ""
         scrollbar:SetValue(0)
         UF.draw()
     end)
-    clearSearch:SetPoint("LEFT",searchInput,"RIGHT",4,0)
+    clearSearch:SetScript("OnEnter",function() clearGlyph:SetTextColor(1,.82,.2) end)
+    clearSearch:SetScript("OnLeave",function() clearGlyph:SetTextColor(.75,.70,.62) end)
     clearSearch:Hide()
     hint(clearSearch,"Clear search","Show all items.")
 
-    weaponButton = button(content,"Weapons: Any",146,function(self) openWeaponMenu(self) end)
-    weaponButton:SetPoint("LEFT",clearSearch,"RIGHT",8,0)
+    weaponButton = button(content,"Weapons: Any",134,function(self) openWeaponMenu(self) end)
+    weaponButton:SetPoint("LEFT",searchInput,"RIGHT",10,0)
     hint(weaponButton,"Weapon setup","Choose which weapons to show. Worn weapons that don't fit your choice count as an empty slot. Each profile remembers its own setting.")
 
     boughtButton = button(content,"Bought (0)",104,function(self) openBoughtMenu(self) end)
