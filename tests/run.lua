@@ -1489,6 +1489,21 @@ do
     local said
     for text in pairs(texts) do if text:find("^Bought Item 902 for coins 60000%. Next in plan: Item") then said=true end end
     check("the status line names the purchase and the next planned item",said and texts["Bought (1)"])
+    -- Row 2 uses a compact Restore button once Bought is showing so Balanced stats has room.
+    local savedHidden, hiddenButton, hiddenWidth = UF.ignoredCount
+    UF.ignoredCount = 1
+    UF.draw()
+    for button,handlers in pairs(scripts) do
+        if handlers.OnClick and rawget(button,"text")=="Restore (1)" then hiddenButton=button end
+    end
+    assert(hiddenButton,"missing compact Restore button")
+    hiddenButton.SetWidth=function(_,width) hiddenWidth=width end
+    UF.draw()
+    check("the compact Restore button leaves room for Balanced stats beside Bought",
+        hiddenButton:IsShown() and hiddenWidth<=95)
+    hiddenButton.SetWidth=nil
+    UF.ignoredCount = savedHidden
+    UF.draw()
     fire("AUCTION_HOUSE_PURCHASE_COMPLETED",3)
     check("a repeated confirmation counts once",#UF.db.bought==1)
 

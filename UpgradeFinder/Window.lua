@@ -729,10 +729,10 @@ local function draw()
         if balancedCheck.sep then
             balancedCheck.sep:SetShown(showBalanced)
             balancedCheck.sep:ClearAllPoints()
-            balancedCheck.sep:SetPoint("LEFT",weaponButton:IsShown() and weaponButton or searchInput,"RIGHT",10,0)
+            balancedCheck.sep:SetPoint("LEFT",weaponButton:IsShown() and weaponButton or searchInput,"RIGHT",8,0)
         end
         balancedCheck:ClearAllPoints()
-        balancedCheck:SetPoint("LEFT",balancedCheck.sep or (weaponButton:IsShown() and weaponButton or searchInput),"RIGHT",8,0)
+        balancedCheck:SetPoint("LEFT",balancedCheck.sep or (weaponButton:IsShown() and weaponButton or searchInput),"RIGHT",6,0)
     end
     local bought = #db.bought
     boughtButton:SetShown(bought > 0)
@@ -740,9 +740,11 @@ local function draw()
     local hidden = UF.ignoredCount or 0
     restoreHidden:ClearAllPoints()
     restoreHidden:SetPoint("TOPRIGHT",bought > 0 and -114 or -4,-30)
+    -- Beside Bought, use a compact action caption so it never crowds Balanced stats.
+    restoreHidden:SetWidth(bought > 0 and 90 or 142)
     restoreHidden:SetShown(hidden > 0)
     if hidden > 0 then
-        restoreHidden:SetText(("Hidden (%d) · Restore"):format(hidden))
+        restoreHidden:SetText((bought > 0 and "Restore (%d)" or "Hidden (%d) · Restore"):format(hidden))
     end
 
     scan:SetText(UF.busy and "Cancel scan" or "Scan market")
@@ -993,23 +995,7 @@ local function createFooter(content)
     sep:SetColorTexture(.45,.36,.24,.65)
     UF.skin("line",sep)
 
-    balancedCheck = CreateFrame("CheckButton",nil,content,"UICheckButtonTemplate")
-    balancedCheck:SetSize(24,24)
-    balancedCheck:SetPoint("LEFT",sep,"RIGHT",8,0)
-    UF.skin("checkbox",balancedCheck)
-    local balancedText = label(balancedCheck,"GameFontHighlightSmall")
-    balancedText:SetPoint("LEFT",balancedCheck,"RIGHT",2,0)
-    balancedText:SetText("Balanced stats")
-    balancedCheck.text = balancedText
-    balancedCheck.sep = sep
-    balancedCheck:SetHitRectInsets(0,-math.max(92,math.ceil((balancedText:GetStringWidth() or 86)+8)),0,0)
-    balancedCheck:SetScript("OnClick",function(self)
-        hidePopup()
-        UF.setBalanced(self:GetChecked())
-        scrollbar:SetValue(0)
-        UF.draw()
-    end)
-    balancedCheck:HookScript("OnEnter",function(self)
+    local function showBalancedTooltip(self)
         local class = select(2,UnitClass("player"))
         local level = UnitLevel("player")
         local goal = UF.goal()
@@ -1023,8 +1009,33 @@ local function createFooter(content)
             GameTooltip:AddLine("Note: Balanced stats is still active alongside Dungeon & Raid caps. Uncheck it when shopping for pure raid DPS.",1,.65,.25,true)
         end
         GameTooltip:Show()
+    end
+
+    balancedCheck = CreateFrame("CheckButton",nil,content,"UICheckButtonTemplate")
+    balancedCheck:SetSize(24,24)
+    balancedCheck:SetPoint("LEFT",sep,"RIGHT",6,0)
+    UF.skin("checkbox",balancedCheck)
+    local balancedText = label(balancedCheck,"GameFontHighlightSmall")
+    balancedText:SetPoint("LEFT",balancedCheck,"RIGHT",2,0)
+    balancedText:SetText("Balanced stats")
+    balancedCheck.text = balancedText
+    balancedCheck.sep = sep
+    balancedCheck:SetHitRectInsets(0,-math.max(92,math.ceil((balancedText:GetStringWidth() or 86)+8)),0,0)
+    balancedCheck:SetScript("OnClick",function(self)
+        hidePopup()
+        UF.setBalanced(self:GetChecked())
+        scrollbar:SetValue(0)
+        UF.draw()
+        if GameTooltip:IsOwned(self) then showBalancedTooltip(self) end
     end)
+    balancedCheck:HookScript("OnEnter",showBalancedTooltip)
     balancedCheck:HookScript("OnLeave",function() GameTooltip:Hide() end)
+
+    boughtButton.arrow = boughtButton:CreateTexture(nil,"OVERLAY")
+    boughtButton.arrow:SetTexture("Interface\\Buttons\\UI-SortArrow")
+    boughtButton.arrow:SetTexCoord(0, 0.5625, 0, 1)
+    boughtButton.arrow:SetSize(8,6)
+    boughtButton.arrow:SetPoint("RIGHT",-7,0)
 
     profile:HookScript("OnEnter",function(self)
         if UF.balanced() and GameTooltip:IsOwned(self) then
@@ -1126,7 +1137,7 @@ local function create(ah)
     scan:SetPoint("TOPRIGHT",-4,0)
 
     -- Row 2: Slot filter dropdown, Item search box, Weapon setup | Balanced stats, Hidden/Bought
-    slotButton = button(content,"Slot: All slots",136,function(self)
+    slotButton = button(content,"Slot: All slots",144,function(self)
         openSlotMenu(self)
     end)
     slotButton:SetPoint("TOPLEFT",4,-30)
@@ -1139,7 +1150,7 @@ local function create(ah)
 
     searchInput = CreateFrame("EditBox",nil,content,"InputBoxTemplate")
     searchInput:SetSize(134,24)
-    searchInput:SetPoint("LEFT",slotButton,"RIGHT",10,0)
+    searchInput:SetPoint("LEFT",slotButton,"RIGHT",8,0)
     searchInput:SetAutoFocus(false)
     searchInput:SetMaxLetters(60)
     searchInput:SetTextInsets(0,18,0,0)
@@ -1190,8 +1201,8 @@ local function create(ah)
     clearSearch:Hide()
     hint(clearSearch,"Clear search","Show all items.")
 
-    weaponButton = button(content,"Weapons: Any",134,function(self) openWeaponMenu(self) end)
-    weaponButton:SetPoint("LEFT",searchInput,"RIGHT",10,0)
+    weaponButton = button(content,"Weapons: Any",142,function(self) openWeaponMenu(self) end)
+    weaponButton:SetPoint("LEFT",searchInput,"RIGHT",8,0)
     hint(weaponButton,"Weapon setup","Choose which weapons to show. Worn weapons that don't fit your choice count as an empty slot. Each profile remembers its own setting.")
 
     boughtButton = button(content,"Bought (0)",104,function(self) openBoughtMenu(self) end)
