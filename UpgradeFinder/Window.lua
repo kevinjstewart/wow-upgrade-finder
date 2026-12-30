@@ -1382,35 +1382,48 @@ local function create(ah)
     if library then
         library:CreateTab(tabID,panel,"Upgrade Finder")
         entry = library:GetButton(tabID)
+        UF.skin("tab",entry)
     else
+        local function setTabSelected(tab, isSelected)
+            if type(tab.SetTabSelected) == "function" then
+                tab:SetTabSelected(isSelected)
+            elseif isSelected then
+                PanelTemplates_SelectTab(tab)
+            else
+                PanelTemplates_DeselectTab(tab)
+            end
+        end
         entry = CreateFrame("Button",nil,ah,"AuctionHouseFrameDisplayModeTabTemplate")
         entry:SetText("Upgrade Finder")
         PanelTemplates_TabResize(entry,20,nil,90)
         entry:SetPoint("TOPLEFT",ah.Tabs[#ah.Tabs],"TOPRIGHT",3,0)
-        PanelTemplates_DeselectTab(entry)
+        setTabSelected(entry,false)
         entry:SetScript("OnClick",function()
             ah:SetDisplayMode({})
             ah.displayMode = nil
-            for _,tab in ipairs(ah.Tabs) do PanelTemplates_DeselectTab(tab) end
-            PanelTemplates_SelectTab(entry)
+            for _,tab in ipairs(ah.Tabs) do setTabSelected(tab,false) end
+            setTabSelected(entry,true)
             ah:SetTitle("Upgrade Finder")
             panel:Show()
         end)
         hooksecurefunc(ah,"SetDisplayMode",function()
             panel:Hide()
-            PanelTemplates_DeselectTab(entry)
+            setTabSelected(entry,false)
         end)
+        UF.skin("tab",entry)
+        setTabSelected(entry,false)
     end
-    UF.skin("tab",entry)
     UF.log(UF.currentContext(),"Finder created","tab=%s coinFormatter=%s",
         library and "shared" or "native",coinAPI and "C_CurrencyInfo" or legacyCoinAPI and "global" or "text")
 end
 
 function UF.enter()
     if not AuctionHouseFrame then C_AddOns.LoadAddOn("Blizzard_AuctionHouseUI") end
-    if not panel then create(AuctionHouseFrame) end
+    local created = not panel
+    if created then create(AuctionHouseFrame) end
     UF.idleStatus = UF.db.cache and "Showing saved prices. Click any item to check live listings." or "Click Scan market to find gear upgrades."
     entry:Show()
+    if not created then UF.skin("tab",entry) end
 end
 function UF.leave()
     hidePopup()
@@ -1455,7 +1468,7 @@ local function showLog()
         logWindow:SetBackdrop({bgFile="Interface\\DialogFrame\\UI-DialogBox-Background",
             edgeFile="Interface\\DialogFrame\\UI-DialogBox-Border",edgeSize=24,
             insets={left=5,right=5,top=5,bottom=5}})
-        UF.skin("panel",logWindow)
+        UF.skin("dialog",logWindow)
         table.insert(UISpecialFrames,"UpgradeFinderLogWindow")
 
         local title = label(logWindow,"GameFontNormal")
