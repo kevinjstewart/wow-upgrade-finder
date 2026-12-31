@@ -873,7 +873,7 @@ function UF.rank(reason, level, parent, scanStarted)
         if scanStarted or GetTime()-current.started >= 5 then
             local count = #UF.rows
             tellAway(count == 0 and "finished. No upgrades found." or
-                ("found %d upgrade%s. Open the Upgrade Finder tab to see %s."):format(
+                ("found %d upgrade%s. Click Upgrade Finder to see %s."):format(
                     count,count == 1 and "" or "s",count == 1 and "it" or "them"))
         end
     end

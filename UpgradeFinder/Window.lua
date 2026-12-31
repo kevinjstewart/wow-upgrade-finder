@@ -185,10 +185,20 @@ local function showPopup(owner, items, width)
     popupMenu:Show()
 end
 
+local function setEntryActive(active)
+    if not entry then return end
+    if active then
+        if type(entry.LockHighlight) == "function" then entry:LockHighlight() end
+    else
+        if type(entry.UnlockHighlight) == "function" then entry:UnlockHighlight() end
+    end
+end
+
 local function closeFinder()
     hidePopup()
     AuctionHouseFrame:SetDisplayMode(AuctionHouseFrameDisplayMode.Buy)
     panel:Hide()
+    setEntryActive(false)
 end
 
 local function openAuction(row)
@@ -1377,59 +1387,87 @@ local function create(ah)
             render("status",drawActivity)
         end
     end)
-    local tabID = "UpgradeFinder"
-    local library = LibStub and LibStub("LibAHTab-1-0",true)
-    if library then
-        library:CreateTab(tabID,panel,"Upgrade Finder")
-        entry = library:GetButton(tabID)
-        UF.skin("tab",entry)
+end
+
+local function setTabSelected(tab, isSelected)
+    if type(tab.SetTabSelected) == "function" then
+        tab:SetTabSelected(isSelected)
+    elseif isSelected then
+        PanelTemplates_SelectTab(tab)
     else
-        local function setTabSelected(tab, isSelected)
-            if type(tab.SetTabSelected) == "function" then
-                tab:SetTabSelected(isSelected)
-            elseif isSelected then
-                PanelTemplates_SelectTab(tab)
-            else
-                PanelTemplates_DeselectTab(tab)
-            end
-        end
-        entry = CreateFrame("Button",nil,ah,"AuctionHouseFrameDisplayModeTabTemplate")
-        entry:SetText("Upgrade Finder")
-        PanelTemplates_TabResize(entry,20,nil,90)
-        entry:SetPoint("TOPLEFT",ah.Tabs[#ah.Tabs],"TOPRIGHT",3,0)
-        setTabSelected(entry,false)
-        entry:SetScript("OnClick",function()
-            ah:SetDisplayMode({})
-            ah.displayMode = nil
-            for _,tab in ipairs(ah.Tabs) do setTabSelected(tab,false) end
-            setTabSelected(entry,true)
-            ah:SetTitle("Upgrade Finder")
-            panel:Show()
-        end)
-        hooksecurefunc(ah,"SetDisplayMode",function()
-            panel:Hide()
-            setTabSelected(entry,false)
-        end)
-        UF.skin("tab",entry)
-        setTabSelected(entry,false)
+        PanelTemplates_DeselectTab(tab)
     end
-    UF.log(UF.currentContext(),"Finder created","tab=%s coinFormatter=%s",
-        library and "shared" or "native",coinAPI and "C_CurrencyInfo" or legacyCoinAPI and "global" or "text")
+end
+
+local function fitEntryWidth(btn)
+    local fs = type(btn.GetFontString) == "function" and btn:GetFontString()
+    local width = fs and type(fs.GetStringWidth) == "function" and fs:GetStringWidth()
+    if type(width) == "number" and width > 0 then
+        btn:SetWidth(math.max(128, math.ceil(width + 24)))
+    end
+end
+
+local function createEntryButton(ah)
+    local function openFinder()
+        ah:SetDisplayMode({})
+        ah.displayMode = nil
+        if ah.Tabs then
+            for _,tab in ipairs(ah.Tabs) do setTabSelected(tab,false) end
+        end
+        ah:SetTitle("Upgrade Finder")
+        panel:Show()
+        setEntryActive(true)
+    end
+
+    -- Sit flush above the Auction House's top-right edge so the button stays
+    -- within the window width and never collides with bottom tabs or bags.
+    entry = CreateFrame("Button","UpgradeFinderButton",ah,"UIPanelButtonTemplate")
+    entry:SetSize(132,24)
+    entry:SetText("Upgrade Finder")
+    entry:SetPoint("BOTTOMRIGHT",ah,"TOPRIGHT",0,3)
+    entry:SetScript("OnClick",function()
+        if panel:IsShown() then
+            closeFinder()
+        else
+            openFinder()
+        end
+    end)
+    UF.skin("toggle",entry)
+    fitEntryWidth(entry)
+    entry:HookScript("OnEnter",function(self)
+        GameTooltip:SetOwner(self,"ANCHOR_TOP")
+        GameTooltip:SetText("Upgrade Finder")
+        GameTooltip:AddLine(
+            panel:IsShown()
+                and "Click to return to the Auction House."
+                or "Click to scan for gear upgrades and plan your budget.",
+            1,1,1,true)
+        GameTooltip:Show()
+    end)
+    entry:HookScript("OnLeave",function() GameTooltip:Hide() end)
+    hooksecurefunc(ah,"SetDisplayMode",function()
+        panel:Hide()
+        setEntryActive(false)
+    end)
+    UF.log(UF.currentContext(),"Finder created","entry=top-button coinFormatter=%s",
+        coinAPI and "C_CurrencyInfo" or legacyCoinAPI and "global" or "text")
 end
 
 function UF.enter()
     if not AuctionHouseFrame then C_AddOns.LoadAddOn("Blizzard_AuctionHouseUI") end
-    local created = not panel
-    if created then create(AuctionHouseFrame) end
+    if not panel then
+        create(AuctionHouseFrame)
+        createEntryButton(AuctionHouseFrame)
+    end
     UF.idleStatus = UF.db.cache and "Showing saved prices. Click any item to check live listings." or "Click Scan market to find gear upgrades."
     entry:Show()
-    if not created then UF.skin("tab",entry) end
 end
 function UF.leave()
     hidePopup()
     if panel then
         panel:Hide()
         entry:Hide()
+        setEntryActive(false)
         game:Hide()
         scrollbar:SetValue(0)
         slotFilter, searchQuery = "all", ""
@@ -1506,6 +1544,6 @@ SLASH_UPGRADEFINDER1 = "/upgradefinder"
 SlashCmdList.UPGRADEFINDER = function(message)
     if message and message:match("^%s*(%S+)%s*$") == "log" then showLog() return end
     if entry and entry:IsVisible() then
-        if panel:IsShown() then closeFinder() else entry:Click() end
-    else print("Upgrade Finder: talk to an auctioneer first to open the Upgrade Finder tab.") end
+        entry:Click()
+    else print("Upgrade Finder: talk to an auctioneer first to open Upgrade Finder.") end
 end

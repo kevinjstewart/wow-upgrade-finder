@@ -1,10 +1,10 @@
 # Upgrade Finder
 
-Find the best leveling gear upgrades on the Auction House—and plan the strongest combo for your budget—right inside a dedicated Auction House tab for WoW Forever (interface 16001).
+Find the best leveling gear upgrades on the Auction House—and plan the strongest combo for your budget—right inside the Auction House for WoW Forever (interface 16001).
 
 ## Getting started
 
-Install **Upgrade Finder** via [WowUp](https://wowup.io), or copy the `UpgradeFinder` folder into `_forever_/Interface/AddOns/`. Visit any auctioneer, open the **Upgrade Finder** tab (or type `/upgradefinder`), and click **Scan market**. It works out of the box with Blizzard’s default UI and integrates with the shared Auction House tab bar when another addon provides it. With **ElvUI** (and **WindTools**), the finder follows ElvUI’s Auction House skin setting and matches its style.
+Install **Upgrade Finder** via [WowUp](https://wowup.io), or copy the `UpgradeFinder` folder into `_forever_/Interface/AddOns/`. Visit any auctioneer, click the **Upgrade Finder** button above the top-right edge of the Auction House window (or type `/upgradefinder`), and click **Scan market**. It works out of the box with Blizzard’s default UI and stays clear of the Auction House bottom tab bar (including Auctionator’s tabs). With **ElvUI** (and **WindTools**), the finder follows ElvUI’s Auction House skin setting and matches its style.
 
 ## How it works
 

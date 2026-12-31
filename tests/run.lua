@@ -1670,7 +1670,7 @@ do
     local function count(name)
         return function() calls[name] = (calls[name] or 0)+1 end
     end
-    local S = {HandleIcon=count("icon"),HandleScrollBar=count("scrollbar"),HandleTab=count("tab"),
+    local S = {HandleIcon=count("icon"),HandleScrollBar=count("scrollbar"),
         HandleCheckBox=count("checkbox"),
         HandleEditBox=function(_,box) calls.input=(calls.input or 0)+1 box.backdrop=widget() end,
         HandleButton=function() calls.button=(calls.button or 0)+1 if breakButtons then error("skin changed") end end}
@@ -1697,82 +1697,67 @@ do
     end
     check("ElvUI's disabled Auction House skin leaves the finder alone",open() and next(calls) == nil)
     skins.auctionhouse = true
-    check("ElvUI skins every kind of control without errors",open() and calls.input == 3 and calls.tab == 1 and
+    check("ElvUI skins every kind of control without errors",open() and calls.input == 3 and
         calls.scrollbar == 1 and calls.checkbox == 1 and calls.button > 5 and calls.icon > 1 and not logged("ElvUI skin failed"))
     breakButtons = true
     check("a changed ElvUI is logged and the finder still opens",
-        open() and calls.tab == 1 and logged("ElvUI skin failed","kind=button"))
+        open() and logged("ElvUI skin failed","kind=button"))
     ElvUI, CreateFrame = nil, base
 end
--- ElvUI + WindTools tab skinning, sizing, shadow, and visual-geometry alignment.
+-- Top-right AH toggle button: anchor, toggle open/close, SetDisplayMode hiding, and WindTools shadows.
 do
-    local savedAH = AuctionHouseFrame
-    local function makeTabBox(left, top, width, height, insetL, insetR, insetT)
-        local box = {left=left, top=top, width=width, height=height, shown=true, points={}}
-        box.IsObjectType = function(_, kind) return kind == "Button" end
-        box.IsShown = function(self) return self.shown end
-        box.GetEffectiveScale = function() return 1 end
-        box.GetLeft = function(self) return self.left end
-        box.GetRight = function(self) return self.left + self.width end
-        box.GetTop = function(self) return self.top end
-        box.GetWidth = function(self) return self.width end
-        box.SetWidth = function(self, w) self.width = w end
-        box.HookScript = function(self, name, fn) self.hooks = self.hooks or {}; self.hooks[name] = fn end
-        box.SetPoint = function(self, point, rel, relPoint, x, y)
-            self.points[1] = {point, rel, relPoint, x or 0, y or 0}
-            if rel and rel.GetRight and relPoint == "TOPRIGHT" then
-                self.left = rel:GetRight() + (x or 0)
-                self.top = (rel.GetTop and rel:GetTop() or self.top) + (y or 0)
-            elseif rel and rel.GetLeft and relPoint == "TOPLEFT" then
-                self.left = rel:GetLeft() + (x or 0)
-                self.top = (rel.GetTop and rel:GetTop() or self.top) + (y or 0)
-            end
+    local savedAH, savedHook, savedCreate = AuctionHouseFrame, hooksecurefunc, CreateFrame
+    local displayHooks = {}
+    local ahTabs = {widget(), widget()}
+    local ah = {
+        Tabs = ahTabs,
+        SetDisplayMode = function(self, mode)
+            self.displayMode = mode
+            for _, fn in ipairs(displayHooks) do fn(self, mode) end
+        end,
+        SetTitle = noop,
+        GetCategoriesList = function() return {SetSelectedCategory=noop} end,
+        SetSearchText = noop,
+        SearchBar = {StartSearch=noop},
+    }
+    AuctionHouseFrame = ah
+    hooksecurefunc = function(owner, name, fn)
+        if owner == ah and name == "SetDisplayMode" then
+            displayHooks[#displayHooks + 1] = fn
         end
-        box.GetPoint = function(self, i)
-            local p = self.points[i or 1]
-            if p then return p[1], p[2], p[3], p[4], p[5] end
+    end
+    local anchorArgs, entryWidth
+    CreateFrame = function(kind, name, parent, template)
+        local frame = savedCreate(kind, name, parent, template)
+        if name == "UpgradeFinderButton" then
+            frame.SetPoint = function(self, ...) anchorArgs = {...} end
+            frame.SetWidth = function(self, w) entryWidth = w end
+            frame.GetFontString = function() return {GetStringWidth = function() return 124 end} end
         end
-        if insetL then
-            box.backdrop = {
-                GetEffectiveScale = function() return 1 end,
-                GetLeft = function() return box.left + insetL end,
-                GetRight = function() return box.left + box.width - (insetR or insetL) end,
-                GetTop = function() return box.top - (insetT or 0) end,
-            }
-        end
-        return box
+        return frame
     end
 
-    local elvCalls, wtReskin, wtBackdropShadow, wtShadow, breakWT = 0, 0, 0, 0, false
+    local elvButtons, wtShadow, wtBackdropShadow, breakWT = 0, 0, 0, false
     local S = {
-        HandleTab = function(_, tab)
-            elvCalls = elvCalls + 1
-            tab.isSkinned = true
-            -- Modern ElvUI tab backdrop with 2px side insets and 2px top inset.
-            tab.backdrop = {
-                GetEffectiveScale = function() return 1 end,
-                GetLeft = function() return tab.left + 2 end,
-                GetRight = function() return tab.left + tab.width - 2 end,
-                GetTop = function() return tab.top - 2 end,
-            }
+        HandleButton = function(_, btn)
+            elvButtons = elvButtons + 1
+            btn.isSkinned = true
         end,
+        HandleIcon = noop, HandleScrollBar = noop, HandleCheckBox = noop,
+        HandleEditBox = function(_, box) box.backdrop = widget() end,
     }
     local WS = {
-        ReskinTab = function(_, tab)
-            wtReskin = wtReskin + 1
-            if breakWT then error("windtools changed") end
-            if tab.backdrop then tab.backdrop.shadow = {} end
-        end,
-        CreateBackdropShadow = function(_, tab)
-            wtBackdropShadow = wtBackdropShadow + 1
-            if tab.backdrop then tab.backdrop.shadow = {} end
-        end,
         CreateShadow = function(_, frame)
             wtShadow = wtShadow + 1
+            if breakWT then error("windtools changed") end
             frame.shadow = {}
         end,
+        CreateBackdropShadow = function(_, frame)
+            wtBackdropShadow = wtBackdropShadow + 1
+            if frame.backdrop then frame.backdrop.shadow = {} end
+        end,
     }
-    local wtSkins = {enable=true, shadow=true, blizzard={enable=true, auctionHouse=true}, addons={auctionator=true}}
+    local wtSkins = {enable=true, shadow=true}
     ElvUI = {{
         private = {skins={blizzard={enable=true, auctionhouse=true}}, WT={skins=wtSkins}},
         GetModule = function() return S end,
@@ -1781,98 +1766,50 @@ do
     ElvUI_WindTools = {{GetModule = function(_, name) if name == "Skins" then return WS end end}}
 
     loadModule("ElvUI")
-    -- Native Blizzard tabs: Buy and Sell with 2px insets and a 4px visual gap (Sell starts at Buy.right + 4).
-    -- Buy visual: [102..198], Sell visual: [202..298] -> targetGap = 4, refTop = 98.
-    local buyTab = makeTabBox(100, 100, 100, 32, 2, 2, 2)
-    buyTab.backdrop.shadow = {}
-    local sellTab = makeTabBox(200, 100, 100, 32, 2, 2, 2)
-    sellTab.backdrop.shadow = {}
-    sellTab:SetPoint("TOPLEFT", buyTab, "TOPRIGHT", 0, 0)
-    AuctionHouseFrame = {Tabs={buyTab, sellTab}}
+    loadModule("Window")
+    fire("AUCTION_HOUSE_SHOW")
+    local btn = frames.UpgradeFinderButton
+    check("top-right button anchors flush above the AH frame and widens to fit its label",
+        btn and btn:IsShown() and anchorArgs and anchorArgs[1] == "BOTTOMRIGHT" and
+        anchorArgs[2] == ah and anchorArgs[3] == "TOPRIGHT" and anchorArgs[4] == 0 and anchorArgs[5] > 0 and
+        entryWidth == 148 and type(btn.shadow) == "table" and wtShadow == 1)
 
-    -- 1. Direct native tab: initially overlapping (-5) and shifted vertically (+3) with wider WindTools font.
-    local ufTab = makeTabBox(295, 103, 90, 32)
-    ufTab.Text = {GetStringWidth = function() return 118 end, SetWidth = function() end}
-    ufTab:SetPoint("TOPLEFT", sellTab, "TOPRIGHT", -5, 3)
-    UF.skin("tab", ufTab)
-    advance(.15)
-    check("WindTools skins tab once without doubling, widens for font, and aligns X/Y to native tabs",
-        elvCalls == 1 and wtReskin == 1 and ufTab:GetWidth() == 142 and
-        math.abs(ufTab.backdrop:GetLeft() - (sellTab.backdrop:GetRight() + 4)) < 1e-6 and
-        math.abs(ufTab.backdrop:GetTop() - sellTab.backdrop:GetTop()) < 1e-6)
+    btn:Click()
+    check("clicking the top-right button opens Upgrade Finder and locks highlight",
+        UF.visible() and btn.locked == true)
 
-    -- Re-calling UF.skin("tab", ufTab) on AH reopen never double-skins and causes zero drift.
-    local settledLeft, settledTop = ufTab.backdrop:GetLeft(), ufTab.backdrop:GetTop()
-    UF.skin("tab", ufTab)
-    advance(.15)
-    check("re-entering AH keeps WindTools tab idempotent with zero drift",
-        elvCalls == 1 and wtReskin == 1 and
-        ufTab.backdrop:GetLeft() == settledLeft and ufTab.backdrop:GetTop() == settledTop)
+    btn:Click()
+    check("clicking the top-right button again toggles back to Buy and unlocks highlight",
+        not UF.visible() and btn.locked == false and ah.displayMode == AuctionHouseFrameDisplayMode.Buy)
 
-    -- 2. LibAHTab container wrapper (first shared tab beside Sell) aligns cleanly to Sell's visual backdrop.
-    local libContainer = {left=303, top=102, shown=true, IsObjectType=function() return false end,
-        GetEffectiveScale=function() return 1 end,
-        GetLeft=function(self) return self.left end, GetTop=function(self) return self.top end,
-        GetPoint=function() return "TOPLEFT", sellTab, "TOPRIGHT", 3, 2 end}
-    local sharedTab = makeTabBox(303, 102, 110, 32)
-    sharedTab:SetPoint("TOPLEFT", libContainer, "TOPLEFT", 0, 0)
-    UF.skin("tab", sharedTab)
-    advance(.15)
-    check("LibAHTab first tab aligns visually beside Blizzard's last tab instead of overlapping",
-        math.abs(sharedTab.backdrop:GetLeft() - (sellTab.backdrop:GetRight() + 4)) < 1e-6 and
-        math.abs(sharedTab.backdrop:GetTop() - sellTab.backdrop:GetTop()) < 1e-6)
+    btn:Click()
+    ah:SetDisplayMode({})
+    check("switching to another AH tab (including Auctionator/LibAHTab) hides Upgrade Finder",
+        not UF.visible() and btn.locked == false)
 
-    -- 3. LibAHTab after Auctionator tabs (with 6px Auctionator tab gap) matches Auctionator's gap and Y line.
-    local auct1 = makeTabBox(300, 100, 90, 32, 0, 0, 2)
-    local auct2 = makeTabBox(396, 100, 90, 32, 0, 0, 2)
-    auct2:SetPoint("TOPLEFT", auct1, "TOPRIGHT", 6, 0)
-    local afterAuct = makeTabBox(489, 100, 110, 32)
-    afterAuct:SetPoint("TOPLEFT", auct2, "TOPRIGHT", 3, 0)
-    UF.skin("tab", afterAuct)
-    advance(.15)
-    check("LibAHTab tab after Auctionator matches Auctionator tab spacing and vertical line",
-        math.abs(afterAuct.backdrop:GetLeft() - (auct2.backdrop:GetRight() + 6)) < 1e-6 and
-        math.abs(afterAuct.backdrop:GetTop() - auct2.backdrop:GetTop()) < 1e-6)
-
-    -- 4. Already-skinned tab (e.g. skinned by WindTools Auctionator hook) is not double-skinned.
-    local preSkinned = makeTabBox(489, 100, 110, 32, 2, 2, 2)
-    preSkinned.isSkinned = true
-    preSkinned.backdrop.shadow = {}
-    preSkinned:SetPoint("TOPLEFT", auct2, "TOPRIGHT", 3, 0)
-    local prevElv, prevWT = elvCalls, wtReskin
-    UF.skin("tab", preSkinned)
-    advance(.15)
-    check("already-skinned WindTools tab skips duplicate HandleTab/ReskinTab while still aligning",
-        elvCalls == prevElv and wtReskin == prevWT and
-        math.abs(preSkinned.backdrop:GetLeft() - (auct2.backdrop:GetRight() + 6)) < 1e-6)
-
-    -- 5. Fallback to CreateBackdropShadow when WindTools has no ReskinTab, plus menu/dialog shadows.
-    local origReskin = WS.ReskinTab
-    WS.ReskinTab = nil
-    local fallbackTab = makeTabBox(295, 100, 110, 32)
-    fallbackTab:SetPoint("TOPLEFT", sellTab, "TOPRIGHT", 3, 0)
-    UF.skin("tab", fallbackTab)
-    advance(.15)
-    local menuFrame = {SetTemplate=function() end}
-    local dialogFrame = {StripTextures=function() end, SetTemplate=function() end}
+    -- WindTools prefers CreateBackdropShadow when a control has a backdrop, and shadows menus/dialogs.
+    local backdropBtn = {backdrop={}}
+    local menuFrame = {SetTemplate=noop}
+    local dialogFrame = {StripTextures=noop, SetTemplate=noop}
+    UF.skin("toggle", backdropBtn)
     UF.skin("menu", menuFrame)
     UF.skin("dialog", dialogFrame)
-    check("WindTools falls back to CreateBackdropShadow and shadows floating menus and log dialog",
-        wtBackdropShadow == 1 and type(fallbackTab.backdrop.shadow) == "table" and
-        wtShadow == 2 and type(menuFrame.shadow) == "table" and type(dialogFrame.shadow) == "table")
-    WS.ReskinTab = origReskin
+    check("WindTools shadows floating toggle buttons, menus, and log dialogs",
+        wtBackdropShadow == 1 and type(backdropBtn.backdrop.shadow) == "table" and
+        type(menuFrame.shadow) == "table" and type(dialogFrame.shadow) == "table")
 
-    -- 6. Broken WindTools ReskinTab logs once without breaking the addon.
+    -- Broken WindTools shadow logs once without breaking the addon.
     breakWT = true
-    local brokenTab = makeTabBox(295, 100, 110, 32)
-    brokenTab:SetPoint("TOPLEFT", sellTab, "TOPRIGHT", 3, 0)
-    UF.skin("tab", brokenTab)
-    advance(.15)
-    check("a broken WindTools tab skin is logged safely without crashing",
-        logged("ElvUI skin failed", "kind=tab"))
+    UF.skin("toggle", {})
+    check("a broken WindTools toggle skin is logged safely without crashing",
+        logged("ElvUI skin failed", "kind=toggle"))
 
-    ElvUI, ElvUI_WindTools, AuctionHouseFrame = nil, nil, savedAH
+    fire("AUCTION_HOUSE_CLOSED")
+    ElvUI, ElvUI_WindTools = nil, nil
+    AuctionHouseFrame, hooksecurefunc, CreateFrame = savedAH, savedHook, savedCreate
     loadModule("ElvUI")
+    loadModule("Window")
+    fire("AUCTION_HOUSE_SHOW")
 end
 -- WoW Forever scoring calibration, parsing, talent-node, cap-aware, enchant, and set-bonus tests.
 do
