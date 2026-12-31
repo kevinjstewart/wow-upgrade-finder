@@ -471,6 +471,62 @@ do
     UF.setBalanced(false)
     C_Item.GetItemStats,C_TooltipInfo.GetHyperlink,C_Item.GetItemUniquenessByID=stats,tip,unique
 end
+do
+    -- The client drops worn gear while a scan loads thousands of items.
+    local instant, stats, info = C_Item.GetItemInfoInstant,C_Item.GetItemStats,C_Item.GetItemInfo
+    local loaded, workingReads = false, 0
+    local full = "|cnIQ2:|Hitem:321::::::::32:::::|h[Worn Hood]|h|r"
+    local empty = "|cnIQ2:|Hitem:321::::::::32:::::|h[]|h|r"
+    local inventory, unique = GetInventoryItemLink,C_Item.GetItemUniquenessByID
+    local current = full
+    C_Item.IsItemDataCachedByID=function() return loaded end
+    C_Item.GetItemUniquenessByID=function(link)
+        if link==full or link==empty then return loaded end
+        return link=="hood"
+    end
+    GetInventoryItemLink=function(_,slot) if slot==1 then return current end end
+    C_Item.GetItemInfoInstant=function(link)
+        if link==full or link==empty then
+            if loaded then return 321,nil,nil,"INVTYPE_HEAD",nil,4,1 end
+            return
+        end
+        return instant(link)
+    end
+    C_Item.GetItemStats=function(link)
+        if link==full or link==empty then
+            if loaded then workingReads=workingReads+1 return {ITEM_MOD_INTELLECT_SHORT=9} end
+            return
+        end
+        return stats(link)
+    end
+    UF.forgetItems()
+    fire("AUCTION_HOUSE_CLOSED")
+    fire("AUCTION_HOUSE_SHOW")
+    loaded=true
+    fire("ITEM_DATA_LOAD_RESULT",321,true)
+    check("worn gear is read as soon as the client loads it",workingReads==1)
+    loaded, current = false, empty
+    UF.rank()
+    local hood
+    for _,row in ipairs(UF.rows) do if row.link=="hood" then hood=row end end
+    check("dropped worn gear neither delays a comparison nor counts as an empty slot",
+        not UF.ranking and UF.unresolved==0 and workingReads==1 and hood and hood.old==full and
+        math.abs(hood.gain-mage.ITEM_MOD_INTELLECT_SHORT)<1e-5)
+    local limited
+    local compare = UF.compare
+    UF.compare=function(loc,points,equipped,...) limited=equipped[1] and equipped[1].group return compare(loc,points,equipped,...) end
+    UF.rank()
+    UF.compare=compare
+    check("dropped worn gear keeps its unique-equipped limit",limited=="item:321")
+    current=nil
+    UF.rank()
+    for _,row in ipairs(UF.rows) do if row.link=="hood" then hood=row end end
+    check("removing worn gear still empties its slot",hood.old==nil)
+    GetInventoryItemLink,C_Item.GetItemUniquenessByID,C_Item.IsItemDataCachedByID=inventory,unique,nil
+    C_Item.GetItemInfoInstant,C_Item.GetItemStats,C_Item.GetItemInfo=instant,stats,info
+    UF.forgetItems()
+    UF.rank()
+end
 -- The display order and the currency response order can differ.
 local points = {0,2,20}
 C_ClassTalents={GetActiveConfigID=function() return 77 end}

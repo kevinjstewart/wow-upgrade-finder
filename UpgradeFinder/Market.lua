@@ -101,8 +101,8 @@ local budget = 2
 local function frameBudget()
     local fps = GetFramerate and GetFramerate() or 0
     if not UF.visible or not UF.visible() then budget = 2
-    elseif fps >= 55 then budget = math.min(6,budget+.25)
-    elseif fps < 50 then budget = math.max(2,budget-1) end
+    elseif fps >= 55 then budget = math.min(10,budget+.5)
+    elseif fps < 50 then budget = math.max(2,budget-2) end
     return budget
 end
 
@@ -233,6 +233,8 @@ end
 -- read separately from the scores, so a new profile, goal or Balanced choice
 -- only applies new weights. Stats also depend on level and rating type.
 local basics, itemStats, itemMeta = {}, {}, {}
+local wornItems, wornWaiting = {}, {}
+local currentModel
 local statsKey, statsCount = nil, 0
 local statsLimit = 60000
 
@@ -240,6 +242,7 @@ local statsLimit = 60000
 function UF.forgetItems()
     cacheKey, scored, scoredMeta, described = nil, {}, {}, {}
     basics, itemStats, itemMeta = {}, {}, {}
+    wornItems, wornWaiting = {}, {}
     statsKey, statsCount = nil, 0
 end
 
@@ -248,15 +251,14 @@ local function statsOf(link, loc, model)
     if key ~= statsKey or statsCount >= statsLimit then
         statsKey, itemStats, itemMeta, statsCount = key, {}, {}, 0
     end
-    local stats = itemStats[link]
-    if stats then return stats, itemMeta[link] end
-    local meta
-    stats, meta = UF.readStats(link, loc, model)
-    -- A set's tooltip changes with the pieces worn, so read it again.
-    if stats and not meta.setName then
-        itemStats[link], itemMeta[link] = stats, next(meta) and meta or nil
-        statsCount = statsCount+1
-    end
+    local known, knownMeta = itemStats[link], itemMeta[link]
+    -- A set's tooltip changes with the pieces worn, so read it again. Fall back
+    -- to the last reading if the client has dropped the item since.
+    if known and not (knownMeta and knownMeta.setName) then return known, knownMeta end
+    local stats, meta = UF.readStats(link, loc, model)
+    if not stats then return known, knownMeta end
+    if not known then statsCount = statsCount+1 end
+    itemStats[link], itemMeta[link] = stats, next(meta) and meta or nil
     return stats, meta
 end
 
@@ -378,7 +380,42 @@ end
 local function limitGroup(link)
     local unique, _, maximum, category = item.GetItemUniquenessByID(link)
     if category and category > 0 then return "category:" .. category, maximum or 1 end
-    if unique then return "item:" .. item.GetItemInfoInstant(link), 1 end
+    if unique then return "item:" .. (item.GetItemInfoInstant(link) or link:match("item:(%d+)") or link), 1 end
+end
+
+-- While a scan loads thousands of items, the client drops the data of worn
+-- gear, and every comparison would wait for it again. Remember each worn item
+-- by its item string, since a dropped item's link can lose its name.
+local function wornItem(link)
+    local key = link:match("item:[%-%d:]+") or link
+    local worn = wornItems[key]
+    if worn then return worn end
+    local id, _, _, loc, _, classID, subID = item.GetItemInfoInstant(link)
+    worn = {id=id or tonumber(link:match("item:(%d+)")),loc=loc,classID=classID,subID=subID,
+        link=link,base=UF.stripEnchant(link)}
+    if loc and not link:find("|h[]|h",1,true) then wornItems[key] = worn end
+    return worn
+end
+
+-- Only a loaded item reports its equip limits reliably, so keep no others.
+local function wornLimit(worn)
+    if worn.group ~= nil then return worn.group or nil, worn.limit end
+    local group, limit = limitGroup(worn.link)
+    if worn.loc and (not item.IsItemDataCachedByID or item.IsItemDataCachedByID(worn.id)) then
+        worn.group, worn.limit = group or false,limit
+    end
+    return group, limit
+end
+
+-- Read worn gear as soon as the client has it, before it can be dropped again.
+local function readWorn(link)
+    local worn = wornItem(link)
+    if worn.loc and not UF.slots[worn.loc] then return end
+    if worn.loc and currentModel and statsOf(worn.base,worn.loc,currentModel) then
+        wornLimit(worn)
+        return
+    end
+    if worn.id then wornWaiting[worn.id] = link end
 end
 
 -- Earlier versions persisted a general stat preference. Only carry it forward
@@ -426,7 +463,8 @@ local function activeModel(level)
     end
     local ctx = UF.playerContext(model, UF.goal(), UF.balanced())
     lastContextKey = UF.contextCacheKey(ctx)
-    return UF.customizeModel(model, ctx), level, ctx
+    currentModel = UF.customizeModel(model, ctx)
+    return currentModel, level, ctx
 end
 
 -- Score every slot the item could occupy in a final loadout. A shield or
@@ -520,20 +558,22 @@ local function equipment(model, dual, playerLevel, ids, style)
     for slot = 1,18 do
         local link = GetInventoryItemLink("player", slot)
         if link then
-            local id, _, _, loc, _, classID, subID = item.GetItemInfoInstant(link)
-            local baseLink = UF.stripEnchant(link)
+            local worn = wornItem(link)
+            local id, loc, classID, subID = worn.id, worn.loc, worn.classID, worn.subID
+            link = worn.link
             local scores, meta
-            if UF.slots[loc] then scores, meta = scoreOf(baseLink, loc, model) end
+            if UF.slots[loc] then scores, meta = scoreOf(worn.base, loc, model) end
             local points = scores
             if type(scores) == "table" then points = scores[slot] end
             count = count+1
             if not points and (UF.slots[loc] or not loc) then
                 pending[#pending+1] = slot
-                requestData(ids,id or tonumber(link:match("item:(%d+)")))
+                requestData(ids,id)
+                if id then wornWaiting[id] = link end
             end
             local canUseOffhand = dual and loc == "INVTYPE_WEAPON" and
                 UF.levelingUsable(id,"INVTYPE_WEAPONOFFHAND",classID,subID,model,playerLevel,dual)
-            local group, limit = limitGroup(link)
+            local group, limit = wornLimit(worn)
             local setName = meta and meta.setName
             if setName then
                 setCounts[setName] = (setCounts[setName] or 0) + 1
@@ -1480,13 +1520,14 @@ local function onEvent(event, name, success)
         duplicateEvents = 0
         log(visit,"Auction House opened")
         clearEquipped()
-        -- Every comparison needs the stats of worn gear. Load them while the
+        -- Every comparison needs the stats of worn gear. Read them while the
         -- player is still on another tab.
+        wornWaiting = {}
         for slot = 1,18 do
             local link = GetInventoryItemLink("player",slot)
             if link then
                 requestData({},item.GetItemInfoInstant(link))
-                item.GetItemStats(link)
+                readWorn(link)
             end
         end
         UF.enter()
@@ -1504,6 +1545,11 @@ local function onEvent(event, name, success)
         UF.leave()
     elseif event == "ITEM_DATA_LOAD_RESULT" or event == "GET_ITEM_INFO_RECEIVED" then
         if name then failed[name] = success == false or nil end
+        local link = name and visit and wornWaiting[name]
+        if link then
+            wornWaiting[name] = nil
+            readWorn(link)
+        end
         if job and job.wake then job.wake(name) end
         if ranking and ranking.wake then ranking.wake(name) end
     elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
