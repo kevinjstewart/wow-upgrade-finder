@@ -229,11 +229,43 @@ local function useCache(key)
     if key ~= cacheKey then cacheKey, scored, scoredMeta, described = key, {}, {}, {} end
 end
 
+-- Reading an item from the client costs far more than scoring it. Keep what was
+-- read separately from the scores, so a new profile, goal or Balanced choice
+-- only applies new weights. Stats also depend on level and rating type.
+local basics, itemStats, itemMeta = {}, {}, {}
+local statsKey, statsCount = nil, 0
+local statsLimit = 60000
+
+-- Links never change what they describe, so only tests need this.
+function UF.forgetItems()
+    cacheKey, scored, scoredMeta, described = nil, {}, {}, {}
+    basics, itemStats, itemMeta = {}, {}, {}
+    statsKey, statsCount = nil, 0
+end
+
+local function statsOf(link, loc, model)
+    local key = UF.statsKey(model)
+    if key ~= statsKey or statsCount >= statsLimit then
+        statsKey, itemStats, itemMeta, statsCount = key, {}, {}, 0
+    end
+    local stats = itemStats[link]
+    if stats then return stats, itemMeta[link] end
+    local meta
+    stats, meta = UF.readStats(link, loc, model)
+    -- A set's tooltip changes with the pieces worn, so read it again.
+    if stats and not meta.setName then
+        itemStats[link], itemMeta[link] = stats, next(meta) and meta or nil
+        statsCount = statsCount+1
+    end
+    return stats, meta
+end
+
 local function scoreOf(link, loc, model)
     local points = scored[link]
     if points == nil then
-        local meta
-        points, meta = UF.levelScore(link, loc, model)
+        local stats, meta = statsOf(link, loc, model)
+        if not stats then return end
+        points = UF.scoreItem(stats, loc, model)
         scored[link] = points
         scoredMeta[link] = meta
     end
@@ -656,7 +688,14 @@ function UF.rank(reason, level, parent, scanStarted)
     local function describe(link)
         local known = described[link]
         if known then return known end
-        local name, _, _, _, required, _, _, _, loc, icon = item.GetItemInfo(link)
+        local basic = basics[link]
+        local name, required, loc, icon, _
+        if basic then name, required, loc, icon = basic.name, basic.required, basic.loc, basic.icon
+        else name, _, _, _, required, _, _, _, loc, icon = item.GetItemInfo(link) end
+        if not basic and name and loc and required then
+            basic = {name=name,required=required,loc=loc,icon=icon}
+            basics[link] = basic
+        end
         if loc and not UF.slots[loc] then
             known = {skip="slot"}
         elseif required and required > playerLevel then
@@ -664,14 +703,23 @@ function UF.rank(reason, level, parent, scanStarted)
         elseif not name or not loc or not required then
             return nil,"itemInfo"
         else
-            local id, _, _, _, _, classID, subID = item.GetItemInfoInstant(link)
-            if not id or not classID or not subID then return nil,"classification" end
+            if not basic.id then
+                local id, _, _, _, _, classID, subID = item.GetItemInfoInstant(link)
+                if not id or not classID or not subID then return nil,"classification" end
+                basic.id, basic.classID, basic.subID = id, classID, subID
+            end
+            local id, classID, subID = basic.id, basic.classID, basic.subID
             if not C_PlayerInfo.CanUseItem(id) or not UF.levelingUsable(id,loc,classID,subID,model,playerLevel,dual) then
                 known = {skip="ineligible"}
             else
                 local points, meta = scoreOf(link,loc,model)
                 if not points then return nil,"stats" end
+                if basic.group == nil then
+                    local group, limit = limitGroup(link)
+                    basic.group, basic.limit = group or false,limit
+                end
                 known = {id=id,name=name,icon=icon,loc=loc,points=points,meta=meta,
+                    group=basic.group or nil,limit=basic.limit,
                     canUseOffhand=dual and UF.levelingUsable(id,"INVTYPE_WEAPONOFFHAND",classID,subID,model,playerLevel,dual)}
             end
         end
@@ -681,9 +729,8 @@ function UF.rank(reason, level, parent, scanStarted)
     local function makeOffer(link, known, price, secondPrice)
         local scores = eligibleScores(known.points,known.loc,known.canUseOffhand,style)
         if not next(scores) then return end
-        local group, limit = limitGroup(link)
         return {link=link,name=known.name,icon=known.icon,loc=known.loc,scores=scores,
-            group=group,limit=limit,price=price,secondPrice=secondPrice}
+            group=known.group,limit=known.limit,price=price,secondPrice=secondPrice}
     end
     local function addBought()
         local offers, waiting = {}, {}

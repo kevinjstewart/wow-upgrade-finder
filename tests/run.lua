@@ -438,6 +438,39 @@ check("10g buys the 6g vest and 4g belt for a larger combined gain than the 10g 
     #purchases==2 and purchases[1].link~="hood" and purchases[2].link~="hood" and spent==100000 and
     math.abs(gain-14*mage.ITEM_MOD_INTELLECT_SHORT)<.000002)
 check("clearing budget leaves full individual results available",select(4,UF.shoppingPlan(0)) and #UF.rows==3)
+do
+    -- New weights reuse what was already read from the client.
+    local stats, tip, unique = C_Item.GetItemStats,C_TooltipInfo.GetHyperlink,C_Item.GetItemUniquenessByID
+    local reads, lookups = {}, 0
+    C_Item.GetItemStats=function() return {ITEM_MOD_INTELLECT_SHORT=5,ITEM_MOD_SPELL_POWER_SHORT=5} end
+    C_TooltipInfo.GetHyperlink=function(link)
+        reads[link]=(reads[link] or 0)+1
+        return {lines={{leftText=link=="hood" and "Test Regalia (0/3)" or link}}}
+    end
+    C_Item.GetItemUniquenessByID=function() lookups=lookups+1 return false end
+    UF.forgetItems()
+    UF.rank()
+    local function gains()
+        local byLink={}
+        for _,row in ipairs(UF.rows) do byLink[row.link]=row.gain end
+        return byLink
+    end
+    local standard=gains()
+    UF.setBalanced(true)
+    local balanced=gains()
+    check("changing weights rescores items without reading them again",
+        reads.vest==1 and reads.belt==1 and lookups==3 and balanced.vest and balanced.vest~=standard.vest)
+    check("set items are read again because their tooltip follows worn pieces",reads.hood==2)
+    UF.forgetItems()
+    UF.rank()
+    check("reused stats score the same as a fresh read",reads.vest==2 and gains().vest==balanced.vest)
+    playerLevel=playerLevel+1
+    UF.rank()
+    check("a new level reads stats again for its rating conversion",reads.vest==3)
+    playerLevel=playerLevel-1
+    UF.setBalanced(false)
+    C_Item.GetItemStats,C_TooltipInfo.GetHyperlink,C_Item.GetItemUniquenessByID=stats,tip,unique
+end
 -- The display order and the currency response order can differ.
 local points = {0,2,20}
 C_ClassTalents={GetActiveConfigID=function() return 77 end}
@@ -458,6 +491,7 @@ C_Item.GetItemStats=function(link)
     if link=="vest" then return {ITEM_MOD_FIRE_DAMAGE_DONE_SHORT=10} end
     return {ITEM_MOD_SPELL_POWER_SHORT=1}
 end
+UF.forgetItems() -- the fixture gave known links new stats
 local before = requests
 fire("TRAIT_CONFIG_UPDATED",77)
 purchases=shoppingList(100000)

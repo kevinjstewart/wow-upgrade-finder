@@ -38,7 +38,7 @@ Type `/upgradefinder log` anywhere (even away from the Auction House) to open th
 
 Open [preview/index.html](preview/index.html) in a browser to try the controls on sample listings. All preview assets are local. The game uses native frame textures, fonts, item icons, and tooltips.
 
-From this directory, run `lua5.1 tests/run.lua` for simulated market and ranking checks, `lua5.1 tests/planner.lua` for budget optimization checks, and `luac5.1 -p UpgradeFinder/*.lua` for the client Lua syntax check.
+From this directory, run `lua5.1 tests/run.lua` for simulated market and ranking checks, `lua5.1 tests/planner.lua` for budget optimization checks, `lua5.1 tests/bench.lua` to time comparisons on a synthetic market, and `luac5.1 -p UpgradeFinder/*.lua` for the client Lua syntax check.
 
 Run `./scripts/package.sh` (or `./scripts/package.sh v0.4.2`) to build a WowUp Hub release archive in `dist/`. Pushing a `v*` tag triggers [.github/workflows/release.yml](.github/workflows/release.yml) to run the test suite and publish the packaged `.zip` to GitHub Releases. Screenshots placed in [.previews/](.previews/) on the tagged commit are picked up by the WowUp Hub.
 

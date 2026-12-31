@@ -1230,8 +1230,30 @@ local function hasRawStat(raw, rule)
     return false
 end
 
+-- Most tooltip lines ("+5 Stamina", "Requires Level 30") repeat across thousands
+-- of items. Remember which rules a line matches, so each distinct line runs
+-- through the patterns once. The matches depend only on the text.
+local lineMatches, lineCount = {}, 0
+local lineLimit = 8000
+
+local function matchLine(text)
+    local matches = lineMatches[text]
+    if matches ~= nil then return matches end
+    matches = false
+    for _, rule in ipairs(patterns) do
+        local value = text:match(rule.pattern)
+        if value then
+            matches = matches or {}
+            matches[#matches + 1] = {rule = rule, value = tonumber((value:gsub(",", ".")))}
+        end
+    end
+    if lineCount >= lineLimit then lineMatches, lineCount = {}, 0 end
+    lineMatches[text], lineCount = matches, lineCount + 1
+    return matches
+end
+
 local function readLine(stats, raw, text, level)
-    if not isActiveStatLine(text) or not text:find("%d") then return end
+    if not text:find("%d") or not isActiveStatLine(text) then return end
     -- Innate shield block line ("28 Block") is separate from bonus Block Value
     -- ("Equip: Increases the block value of your shield by 15") and must sum.
     local innateBlock = text:match("^(%d+)%s+Block$")
@@ -1239,16 +1261,16 @@ local function readLine(stats, raw, text, level)
         stats._innateBlock = (stats._innateBlock or 0) + tonumber(innateBlock)
         return
     end
-    for _, rule in ipairs(patterns) do
+    local matches = matchLine(text)
+    if not matches then return end
+    for _, match in ipairs(matches) do
+        local rule = match.rule
         if stats[rule.key] == nil and not hasRawStat(raw, rule) then
-            local value = text:match(rule.pattern)
-            if value then
-                local num = tonumber((value:gsub(",", ".")))
-                if rule.isRating and fixedRatings[rule.key] then
-                    num = ratingBonus(fixedRatings[rule.key], num, level)
-                end
-                stats[rule.key] = num
+            local num = match.value
+            if rule.isRating and fixedRatings[rule.key] then
+                num = ratingBonus(fixedRatings[rule.key], num, level)
             end
+            stats[rule.key] = num
         end
     end
 end
@@ -1262,7 +1284,7 @@ end
 -- damage. Resolve the tooltip breakdown for all classes so off-school bonuses
 -- never leak into generic spell damage and universal bonuses never count twice.
 local function readSpellLine(stats, text)
-    if not isActiveStatLine(text) or not text:find("[Ss]pell") then return end
+    if not text:find("[Ss]pell") or not isActiveStatLine(text) then return end
     local school, amount = text:match("Increases damage done by (%a+) spells and effects by up to (%d+)")
     if not school then
         amount, school = text:match("%+(%d+) (%a+) Spell Damage")
@@ -1457,8 +1479,16 @@ function UF.scoreStats(stats, model)
     return roundScore(total)
 end
 
-function UF.levelScore(link, loc, model)
-    if not model then return end
+-- Ratings convert by level and by which kind of attack a profile uses. Stats
+-- read under one key stay valid for every model that shares it.
+function UF.statsKey(model)
+    return (kindRatings[model.Kind] and model.Kind or "Melee") .. ":" .. tostring(model.Level)
+end
+
+-- Read an item's stats from the client. This is the slow part of scoring and
+-- does not depend on stat weights, so callers can keep the result and score it
+-- again for another profile, goal or mode. Returns nil until the item loads.
+function UF.readStats(link, loc, model)
     local raw = C_Item.GetItemStats(link)
     if not raw then return end
     local stats = {}
@@ -1479,12 +1509,15 @@ function UF.levelScore(link, loc, model)
     end
     local slots = weaponSlots[loc]
     local ok, meta = readTooltip(link, stats, raw, slots ~= nil, level, kr)
-    if not ok then return end
+    if not ok or (slots and (not stats[dps] or not stats[speed])) then return end
+    return stats, meta
+end
 
+-- Score stats from UF.readStats. Weapons get one score per slot they fit.
+function UF.scoreItem(stats, loc, model)
+    local slots = weaponSlots[loc]
     local base = UF.scoreStats(stats, model)
-
-    if not slots then return base, meta end
-    if not stats[dps] or not stats[speed] then return end
+    if not slots then return base end
     local scored = {}
     for slot, hand in pairs(slots) do
         local dpsWeight
@@ -1503,5 +1536,12 @@ function UF.levelScore(link, loc, model)
         end
         scored[slot] = roundScore(base + stats[dps] * dpsWeight + speedDelta)
     end
-    return scored, meta
+    return scored
+end
+
+function UF.levelScore(link, loc, model)
+    if not model then return end
+    local stats, meta = UF.readStats(link, loc, model)
+    if not stats then return end
+    return UF.scoreItem(stats, loc, model), meta
 end
